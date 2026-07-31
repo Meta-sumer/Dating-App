@@ -1,0 +1,644 @@
+// Meta — dating app data model.
+//
+// Conventions used throughout:
+//  * every id is a uuid, so ids can be generated client-side when needed
+//  * a Match always stores its two users in sorted order (userAId < userBId) so
+//    the @@unique constraint catches duplicates regardless of who swiped first
+//  * soft deletes (deletedAt / unmatchedAt) instead of row removal, because a
+//    dating app needs an audit trail for abuse reports
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+// Prisma 7 no longer accepts `url` here — the connection string lives in
+// prisma.config.ts for the CLI, and is passed to PrismaClient via the pg
+// driver adapter at runtime (see src/lib/prisma.ts).
+datasource db {
+  provider = "postgresql"
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  NON_BINARY
+  OTHER
+}
+
+enum SwipeAction {
+  LIKE
+  PASS
+  SUPERLIKE
+}
+
+enum ReportReason {
+  FAKE_PROFILE
+  INAPPROPRIATE_PHOTOS
+  HARASSMENT
+  SPAM
+  UNDERAGE
+  OTHER
+}
+
+enum ReportStatus {
+  PENDING
+  REVIEWING
+  ACTIONED
+  DISMISSED
+}
+
+enum OtpPurpose {
+  SIGNUP
+  LOGIN
+  PHONE_CHANGE
+}
+
+// --- Profile depth -------------------------------------------------------
+
+/** Which product surface the user signed up for (design: "Intent selection"). */
+enum Intent {
+  DATING
+  COUPLE
+}
+
+/**
+ * One shared scale for drinking, smoking and working out. Deliberately generic —
+ * "socially" reads naturally for a drink and absurdly for a gym session, so the
+ * enum stays neutral and each field's UI supplies its own labels.
+ */
+enum Frequency {
+  NEVER
+  RARELY
+  SOMETIMES
+  OFTEN
+}
+
+enum KidsPreference {
+  WANT
+  DONT_WANT
+  HAVE_AND_WANT_MORE
+  HAVE_AND_DONT_WANT
+  UNSURE
+}
+
+enum EducationLevel {
+  HIGH_SCHOOL
+  UNDERGRADUATE
+  POSTGRADUATE
+  DOCTORATE
+  OTHER
+}
+
+/**
+ * Discovery lens. TERRA ranks on stated preferences and shared interests;
+ * COSMIC additionally weights birth-chart affinity, and needs birth data.
+ */
+enum DiscoveryMode {
+  TERRA
+  COSMIC
+}
+
+// --- Engagement ----------------------------------------------------------
+
+enum KarmaReason {
+  PROFILE_COMPLETED
+  AUDIT_COMPLETED
+  FIRST_MESSAGE
+  REPLIED_QUICKLY
+  REPORTED_CONTENT_UPHELD
+  REPORTED_CONTENT_AGAINST
+  DAILY_ACTIVE
+  UNMATCH_PENALTY
+}
+
+enum CoupleLinkStatus {
+  PENDING
+  ACTIVE
+  ENDED
+}
+
+enum SubscriptionTier {
+  FREE
+  PLUS
+  PREMIUM
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  CANCELLED
+  EXPIRED
+}
+
+enum NotificationType {
+  MATCH_NEW
+  MESSAGE_NEW
+  LIKE_RECEIVED
+  COUPLE_INVITE
+  AUDIT_REMINDER
+  SYSTEM
+}
+
+// ---------------------------------------------------------------------------
+// Identity
+// ---------------------------------------------------------------------------
+
+model User {
+  id              String    @id @default(uuid()) @db.Uuid
+  phone           String    @unique @db.VarChar(20)
+  email           String?   @unique @db.VarChar(255)
+  phoneVerifiedAt DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  profile       Profile?
+  refreshTokens RefreshToken[]
+  otpCodes      OtpCode[]
+
+  swipesGiven Swipe[] @relation("SwipesGiven")
+  swipesGot   Swipe[] @relation("SwipesReceived")
+
+  matchesAsA Match[] @relation("MatchUserA")
+  matchesAsB Match[] @relation("MatchUserB")
+
+  messages     Message[]
+  blocksMade   Block[]   @relation("BlocksMade")
+  blocksGot    Block[]   @relation("BlocksReceived")
+  reportsMade  Report[]  @relation("ReportsMade")
+  reportsGot   Report[]  @relation("ReportsReceived")
+
+  auditResponses AuditResponse[]
+  karmaEvents    KarmaEvent[]
+  notifications  Notification[]
+  subscription   Subscription?
+
+  coupleAsInitiator CoupleLink[] @relation("CoupleInitiator")
+  coupleAsPartner   CoupleLink[] @relation("CouplePartner")
+
+  @@index([deletedAt])
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // sha256 of the token — never store the raw value
+  tokenHash String    @unique @db.VarChar(64)
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+  userAgent String?   @db.VarChar(255)
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+}
+
+model OtpCode {
+  id        String     @id @default(uuid()) @db.Uuid
+  userId    String?    @db.Uuid
+  user      User?      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  phone     String     @db.VarChar(20)
+  codeHash  String     @db.VarChar(64)
+  purpose   OtpPurpose @default(LOGIN)
+  attempts  Int        @default(0)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime   @default(now())
+
+  @@index([phone, purpose, usedAt])
+  @@index([expiresAt])
+}
+
+// ---------------------------------------------------------------------------
+// Profile
+// ---------------------------------------------------------------------------
+
+model Profile {
+  id     String @id @default(uuid()) @db.Uuid
+  userId String @unique @db.Uuid
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  displayName String   @db.VarChar(50)
+  dateOfBirth DateTime @db.Date
+  gender      Gender
+  bio         String?  @db.VarChar(500)
+  jobTitle    String?  @db.VarChar(80)
+  company     String?  @db.VarChar(80)
+  school      String?  @db.VarChar(80)
+  heightCm    Int?
+
+  city      String? @db.VarChar(80)
+  latitude  Float?
+  longitude Float?
+
+  // --- Lifestyle (design: "Lifestyle (basics)" and the profile fact chips) ---
+  pronouns       String?         @db.VarChar(30)
+  educationLevel EducationLevel?
+  drinking       Frequency?
+  smoking        Frequency?
+  workout        Frequency?
+  kids           KidsPreference?
+
+  // --- Birth details (design: onboarding step 4, drives COSMIC mode) ---------
+  // Minutes past local midnight rather than a timestamp: a birth time is a wall
+  // clock reading at `birthPlace`, and storing it as an instant would silently
+  // re-interpret it whenever the server timezone changed.
+  birthTimeMinutes Int?
+  birthPlace       String? @db.VarChar(120)
+  birthLatitude    Float?
+  birthLongitude   Float?
+  // Derived from dateOfBirth on write and cached so discovery does not have to
+  // recompute it per candidate.
+  sunSign          String? @db.VarChar(20)
+
+  intent Intent @default(DATING)
+
+  // Set once the onboarding flow has collected the minimum viable profile
+  // (name, dob, gender, >=1 photo, preferences). Only complete profiles are
+  // eligible to appear in anyone's discovery deck.
+  isComplete   Boolean  @default(false)
+  isVisible    Boolean  @default(true)
+  lastActiveAt DateTime @default(now())
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  photos     Photo[]
+  interests  ProfileInterest[]
+  preference Preference?
+  prompts    ProfilePrompt[]
+
+  @@index([isComplete, isVisible, lastActiveAt])
+  @@index([latitude, longitude])
+  @@index([intent, isComplete, isVisible])
+}
+
+/** Catalogue of prompt questions ("What Matters to you", …). Seeded, not user-authored. */
+model Prompt {
+  id       String  @id @default(uuid()) @db.Uuid
+  slug     String  @unique @db.VarChar(60)
+  question String  @db.VarChar(120)
+  /** Ordering in the picker; lower first. */
+  position Int     @default(0)
+  isActive Boolean @default(true)
+
+  answers ProfilePrompt[]
+
+  @@index([isActive, position])
+}
+
+model ProfilePrompt {
+  id        String  @id @default(uuid()) @db.Uuid
+  profileId String  @db.Uuid
+  promptId  String  @db.Uuid
+  profile   Profile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  prompt    Prompt  @relation(fields: [promptId], references: [id], onDelete: Cascade)
+
+  answer   String @db.VarChar(300)
+  position Int    @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // One answer per prompt per profile, and a stable display order.
+  @@unique([profileId, promptId])
+  @@unique([profileId, position])
+  @@index([promptId])
+}
+
+model Photo {
+  id         String  @id @default(uuid()) @db.Uuid
+  profileId  String  @db.Uuid
+  profile    Profile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  url        String   @db.VarChar(500)
+  storageKey String?  @db.VarChar(500)
+  width      Int?
+  height     Int?
+  position   Int      @default(0)
+  createdAt  DateTime @default(now())
+
+  // position 0 is the primary photo — enforced by the unique constraint
+  // rather than a nullable isPrimary flag that could drift out of sync.
+  @@unique([profileId, position])
+  @@index([profileId])
+}
+
+model Interest {
+  id    String  @id @default(uuid()) @db.Uuid
+  slug  String  @unique @db.VarChar(50)
+  label String  @db.VarChar(50)
+  emoji String? @db.VarChar(8)
+
+  profiles ProfileInterest[]
+}
+
+model ProfileInterest {
+  profileId  String @db.Uuid
+  interestId String @db.Uuid
+
+  profile  Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  interest Interest @relation(fields: [interestId], references: [id], onDelete: Cascade)
+
+  @@id([profileId, interestId])
+  @@index([interestId])
+}
+
+model Preference {
+  id        String  @id @default(uuid()) @db.Uuid
+  profileId String  @unique @db.Uuid
+  profile   Profile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  minAge        Int      @default(18)
+  maxAge        Int      @default(50)
+  interestedIn  Gender[]
+  maxDistanceKm Int      @default(50)
+
+  // --- Filter screen -------------------------------------------------------
+  // Empty array / null means "no constraint", so a fresh preference row filters
+  // nothing and the deck behaves exactly as it did before these were added.
+  minHeightCm    Int?
+  maxHeightCm    Int?
+  educationIn    EducationLevel[]
+  drinkingIn     Frequency[]
+  smokingIn      Frequency[]
+  kidsIn         KidsPreference[]
+  /** Only surface people who have answered at least one prompt. */
+  requirePrompts Boolean          @default(false)
+
+  /** Which lens the deck is scored with. */
+  mode DiscoveryMode @default(TERRA)
+
+  updatedAt DateTime @updatedAt
+}
+
+// ---------------------------------------------------------------------------
+// Matching
+// ---------------------------------------------------------------------------
+
+model Swipe {
+  id       String      @id @default(uuid()) @db.Uuid
+  swiperId String      @db.Uuid
+  swipeeId String      @db.Uuid
+  swiper   User        @relation("SwipesGiven", fields: [swiperId], references: [id], onDelete: Cascade)
+  swipee   User        @relation("SwipesReceived", fields: [swipeeId], references: [id], onDelete: Cascade)
+  action   SwipeAction
+
+  createdAt DateTime @default(now())
+
+  @@unique([swiperId, swipeeId])
+  // "did they already like me?" — the hot path when resolving a new swipe
+  @@index([swipeeId, action])
+}
+
+model Match {
+  id      String @id @default(uuid()) @db.Uuid
+  userAId String @db.Uuid
+  userBId String @db.Uuid
+  userA   User   @relation("MatchUserA", fields: [userAId], references: [id], onDelete: Cascade)
+  userB   User   @relation("MatchUserB", fields: [userBId], references: [id], onDelete: Cascade)
+
+  createdAt     DateTime  @default(now())
+  lastMessageAt DateTime?
+  unmatchedAt   DateTime?
+  unmatchedById String?   @db.Uuid
+
+  messages Message[]
+
+  @@unique([userAId, userBId])
+  @@index([userAId, unmatchedAt, lastMessageAt])
+  @@index([userBId, unmatchedAt, lastMessageAt])
+}
+
+model Message {
+  id       String  @id @default(uuid()) @db.Uuid
+  matchId  String  @db.Uuid
+  match    Match   @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  senderId String  @db.Uuid
+  sender   User    @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  body     String  @db.VarChar(2000)
+
+  createdAt DateTime  @default(now())
+  readAt    DateTime?
+
+  @@index([matchId, createdAt])
+  @@index([matchId, senderId, readAt])
+}
+
+// ---------------------------------------------------------------------------
+// Starter audit — the short questionnaire that seeds compatibility signals
+// ---------------------------------------------------------------------------
+
+/**
+ * Each question maps onto one `trait`. Answers carry a weight from -2..2 and the
+ * per-trait average becomes the user's score for that trait, which is what
+ * compatibility actually compares. Storing the trait on the question (rather than
+ * hard-coding it in the service) means new questions need no code change.
+ */
+model AuditQuestion {
+  id       String  @id @default(uuid()) @db.Uuid
+  slug     String  @unique @db.VarChar(60)
+  prompt   String  @db.VarChar(200)
+  trait    String  @db.VarChar(40)
+  position Int     @default(0)
+  isActive Boolean @default(true)
+
+  options   AuditOption[]
+  responses AuditResponse[]
+
+  @@index([isActive, position])
+}
+
+model AuditOption {
+  id         String        @id @default(uuid()) @db.Uuid
+  questionId String        @db.Uuid
+  question   AuditQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  label    String @db.VarChar(120)
+  /** -2..2. Positive pulls the trait score up. */
+  weight   Int
+  position Int    @default(0)
+
+  responses AuditResponse[]
+
+  @@unique([questionId, position])
+  @@index([questionId])
+}
+
+model AuditResponse {
+  id         String        @id @default(uuid()) @db.Uuid
+  userId     String        @db.Uuid
+  user       User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  questionId String        @db.Uuid
+  question   AuditQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  optionId   String        @db.Uuid
+  option     AuditOption   @relation(fields: [optionId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Re-answering updates in place rather than appending a second row.
+  @@unique([userId, questionId])
+  @@index([questionId])
+}
+
+// ---------------------------------------------------------------------------
+// Compatibility
+// ---------------------------------------------------------------------------
+
+/**
+ * Cached score for an ordered pair. Recomputing on every deck build is wasteful
+ * once both profiles are stable, so results are memoised and invalidated by
+ * bumping `inputsHash` — a digest of everything the score was derived from.
+ */
+model Compatibility {
+  id       String @id @default(uuid()) @db.Uuid
+  viewerId String @db.Uuid
+  targetId String @db.Uuid
+
+  mode  DiscoveryMode
+  /** 0..100, what the design shows as "72% Match". */
+  score Int
+  /** Per-facet breakdown rendered by the Match Insight screen. */
+  facets Json
+
+  inputsHash String   @db.VarChar(64)
+  computedAt DateTime @default(now())
+
+  @@unique([viewerId, targetId, mode])
+  @@index([targetId])
+}
+
+// ---------------------------------------------------------------------------
+// Couple mode
+// ---------------------------------------------------------------------------
+
+model CoupleLink {
+  id          String @id @default(uuid()) @db.Uuid
+  initiatorId String @db.Uuid
+  initiator   User   @relation("CoupleInitiator", fields: [initiatorId], references: [id], onDelete: Cascade)
+
+  /** Null until the invite is accepted. */
+  partnerId String? @db.Uuid
+  partner   User?   @relation("CouplePartner", fields: [partnerId], references: [id], onDelete: Cascade)
+
+  /** Short human-typeable code the initiator shares out of band. */
+  inviteCode String           @unique @db.VarChar(12)
+  status     CoupleLinkStatus @default(PENDING)
+
+  createdAt  DateTime  @default(now())
+  acceptedAt DateTime?
+  endedAt    DateTime?
+
+  @@index([initiatorId, status])
+  @@index([partnerId, status])
+}
+
+// ---------------------------------------------------------------------------
+// Karma
+// ---------------------------------------------------------------------------
+
+/**
+ * Append-only ledger. The balance is the sum of deltas rather than a mutable
+ * counter, so the history screen and the number can never disagree.
+ */
+model KarmaEvent {
+  id     String @id @default(uuid()) @db.Uuid
+  userId String @db.Uuid
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  reason KarmaReason
+  delta  Int
+  note   String?     @db.VarChar(200)
+
+  /**
+   * Set for events that must only ever be awarded once (profile completion, a
+   * given day's activity bonus). Null for events that may legitimately repeat.
+   */
+  idempotencyKey String? @db.VarChar(120)
+
+  createdAt DateTime @default(now())
+
+  @@unique([userId, idempotencyKey])
+  @@index([userId, createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// Subscription
+// ---------------------------------------------------------------------------
+
+model Subscription {
+  id     String @id @default(uuid()) @db.Uuid
+  userId String @unique @db.Uuid
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  tier   SubscriptionTier   @default(FREE)
+  status SubscriptionStatus @default(ACTIVE)
+
+  startedAt DateTime  @default(now())
+  expiresAt DateTime?
+  cancelledAt DateTime?
+
+  /** Receipt / transaction id from the store, once payments are wired. */
+  externalRef String? @db.VarChar(120)
+
+  updatedAt DateTime @updatedAt
+
+  @@index([status, expiresAt])
+}
+
+// ---------------------------------------------------------------------------
+// Notifications
+// ---------------------------------------------------------------------------
+
+model Notification {
+  id     String @id @default(uuid()) @db.Uuid
+  userId String @db.Uuid
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  type  NotificationType
+  title String           @db.VarChar(120)
+  body  String?          @db.VarChar(300)
+  /** Deep-link target, e.g. a matchId — kept loose so new types need no migration. */
+  data  Json?
+
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, readAt, createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// Safety
+// ---------------------------------------------------------------------------
+
+model Block {
+  id        String @id @default(uuid()) @db.Uuid
+  blockerId String @db.Uuid
+  blockedId String @db.Uuid
+  blocker   User   @relation("BlocksMade", fields: [blockerId], references: [id], onDelete: Cascade)
+  blocked   User   @relation("BlocksReceived", fields: [blockedId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@unique([blockerId, blockedId])
+  @@index([blockedId])
+}
+
+model Report {
+  id         String       @id @default(uuid()) @db.Uuid
+  reporterId String       @db.Uuid
+  reportedId String       @db.Uuid
+  reporter   User         @relation("ReportsMade", fields: [reporterId], references: [id], onDelete: Cascade)
+  reported   User         @relation("ReportsReceived", fields: [reportedId], references: [id], onDelete: Cascade)
+  reason     ReportReason
+  details    String?      @db.VarChar(1000)
+  status     ReportStatus @default(PENDING)
+
+  createdAt  DateTime  @default(now())
+  reviewedAt DateTime?
+
+  @@index([reportedId, status])
+  @@index([status, createdAt])
+}
