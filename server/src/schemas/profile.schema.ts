@@ -44,6 +44,8 @@ export const educationSchema = z.enum([
   'DOCTORATE',
   'OTHER',
 ]);
+export const dietSchema = z.enum(['OMNIVORE','VEGETARIAN','EGGETARIAN','VEGAN','JAIN','HALAL','OTHER']);
+export const relationshipIntentSchema = z.enum(['LONG_TERM','CASUAL','EXPLORING']);
 export const intentSchema = z.enum(['DATING', 'COUPLE']);
 export const discoveryModeSchema = z.enum(['TERRA', 'COSMIC']);
 
@@ -67,6 +69,26 @@ export const updateLifestyleSchema = z.object({
   smoking: frequencySchema.nullish(),
   workout: frequencySchema.nullish(),
   kids: kidsSchema.nullish(),
+  diet: dietSchema.nullish(),
+  relationshipIntent: relationshipIntentSchema.nullish(),
+  religion: z
+    .enum([
+      'HINDU',
+      'MUSLIM',
+      'CHRISTIAN',
+      'SIKH',
+      'BUDDHIST',
+      'JAIN',
+      'SPIRITUAL_NOT_RELIGIOUS',
+      'NO_RELIGION',
+      'PREFER_NOT_TO_SAY',
+    ])
+    .nullish(),
+  sexuality: z
+    .enum(['STRAIGHT', 'GAY', 'LESBIAN', 'BISEXUAL', 'ASEXUAL', 'PREFER_NOT_TO_SAY'])
+    .nullish(),
+  hasChildren: z.enum(['YES', 'NO', 'PREFER_NOT_TO_SAY']).nullish(),
+  pets: z.enum(['DOG', 'CAT', 'BOTH', 'OTHER', 'NONE', 'PREFER_NOT_TO_SAY']).nullish(),
 });
 
 /**
@@ -79,6 +101,8 @@ export const updateBirthDetailsSchema = z.object({
   birthPlace: z.string().trim().max(120).nullish(),
   birthLatitude: z.coerce.number().min(-90).max(90).nullish(),
   birthLongitude: z.coerce.number().min(-180).max(180).nullish(),
+  /** UTC offset of the birth place, in minutes. -720..+840 covers every real zone. */
+  birthTzOffsetMinutes: z.coerce.number().int().min(-720).max(840).nullish(),
 });
 
 export const setIntentSchema = z.object({ intent: intentSchema });
@@ -116,7 +140,10 @@ export const updatePreferenceSchema = z
     educationIn: z.array(educationSchema).max(5).optional(),
     drinkingIn: z.array(frequencySchema).max(4).optional(),
     smokingIn: z.array(frequencySchema).max(4).optional(),
+    workoutIn: z.array(frequencySchema).max(4).optional(),
     kidsIn: z.array(kidsSchema).max(5).optional(),
+    dietIn: z.array(dietSchema).max(7).optional(),
+    intentionsIn: z.array(relationshipIntentSchema).max(3).optional(),
     requirePrompts: z.boolean().optional(),
     mode: discoveryModeSchema.optional(),
   })

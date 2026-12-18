@@ -1,16 +1,17 @@
-import { Image } from 'expo-image';
 import { View } from 'react-native';
 
+import { MediaTile } from '@/components/profile/media-tile';
 import type { Photo } from '@/types/api';
 
-type Pic = Pick<Photo, 'id' | 'url'>;
+type Pic = Pick<Photo, 'id' | 'url' | 'kind' | 'thumbnailUrl'>;
 
 /**
  * Photo grid below the hero card (Figma 1052:4852-4860): pairs of half-width tiles
  * with an occasional full-width one between them, all 160 tall with a 16 radius.
  *
- * The design puts a video in the full-width slot. There is no video anywhere in the
- * API — `Photo` is the only media model — so that slot takes a photo instead.
+ * The design puts a video in the full-width slot. Which tile actually holds one
+ * depends on the order the person arranged their media in, so any tile renders
+ * either — the full-width slot is a rhythm, not a video slot.
  */
 export function PhotoMosaic({ photos }: { photos: Pic[] }) {
   if (photos.length === 0) return null;
@@ -33,13 +34,7 @@ export function PhotoMosaic({ photos }: { photos: Pic[] }) {
       {rows.map((row, r) => (
         <View key={row.items[0]?.id ?? r} className="flex-row items-center gap-2">
           {row.items.map((p) => (
-            <Image
-              key={p.id}
-              source={{ uri: p.url }}
-              style={{ flex: 1, height: 160, borderRadius: 16 }}
-              contentFit="cover"
-              transition={200}
-            />
+            <MediaTile key={p.id} media={p} height={160} />
           ))}
           {/* A trailing odd photo would otherwise stretch to full width and break
               the two-up rhythm, so it keeps its half and leaves a gap. */}

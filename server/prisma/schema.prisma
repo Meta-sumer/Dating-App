@@ -92,6 +92,28 @@ enum EducationLevel {
 }
 
 /**
+ * Diet. The design lists "Diet" as a filter but does not enumerate its options,
+ * so this is a conventional set weighted for the launch market — extend it rather
+ * than overloading OTHER.
+ */
+enum Diet {
+  OMNIVORE
+  VEGETARIAN
+  EGGETARIAN
+  VEGAN
+  JAIN
+  HALAL
+  OTHER
+}
+
+/** "Relationship Intentions" on the filter sheet. */
+enum RelationshipIntent {
+  LONG_TERM
+  CASUAL
+  EXPLORING
+}
+
+/**
  * Discovery lens. TERRA ranks on stated preferences and shared interests;
  * COSMIC additionally weights birth-chart affinity, and needs birth data.
  */
@@ -102,15 +124,42 @@ enum DiscoveryMode {
 
 // --- Engagement ----------------------------------------------------------
 
+/**
+ * Karma is a spendable currency, not a reputation score: positive `delta` values
+ * are earned or bought, negative ones are spent unlocking things. The reasons are
+ * split so the history screen can group them.
+ */
 enum KarmaReason {
+  // --- earned ---
+  WELCOME_BONUS
   PROFILE_COMPLETED
   AUDIT_COMPLETED
   FIRST_MESSAGE
   REPLIED_QUICKLY
   REPORTED_CONTENT_UPHELD
+  DAILY_REWARD
+  // --- bought ---
+  KARMA_PACK_PURCHASE
+  // --- spent ---
+  PROFILE_REVEAL
+  INSIGHT_UNLOCK
+  FRICTION_REPORT_UNLOCK
+  COMPATIBILITY_REPORT_UNLOCK
+  RECENT_INTEREST_UNLOCK
+  // --- penalties ---
   REPORTED_CONTENT_AGAINST
-  DAILY_ACTIVE
   UNMATCH_PENALTY
+}
+
+/** What a spend bought. Kept so an unlock stays unlocked without paying twice. */
+enum UnlockKind {
+  PROFILE_REVEAL
+  INSIGHT
+  FRICTION_REPORT
+  COMPATIBILITY_REPORT
+
+  /// Subject is a 12-hour window id, not a user — see recentInterestWindow().
+  RECENT_INTEREST
 }
 
 enum CoupleLinkStatus {
@@ -119,10 +168,14 @@ enum CoupleLinkStatus {
   ENDED
 }
 
+/**
+ * One paid tier, sold in three billing periods. The design has no feature ladder —
+ * "NÉHO Beyond" either is or is not active, and the 1/3/12-month plans differ only
+ * in price per month.
+ */
 enum SubscriptionTier {
   FREE
-  PLUS
-  PREMIUM
+  BEYOND
 }
 
 enum SubscriptionStatus {
@@ -145,16 +198,25 @@ enum NotificationType {
 // ---------------------------------------------------------------------------
 
 model User {
-  id              String    @id @default(uuid()) @db.Uuid
-  phone           String    @unique @db.VarChar(20)
-  email           String?   @unique @db.VarChar(255)
+  id    String  @id @default(uuid()) @db.Uuid
+  /**
+   * Optional since the email sign-up flow was added — an account created with an
+   * address has no number until one is added. Still unique where present.
+   */
+  phone String? @unique @db.VarChar(20)
+  email String? @unique @db.VarChar(255)
+
+  /// Null for accounts that only ever signed in with a phone code.
+  passwordHash    String?   @db.VarChar(120)
   phoneVerifiedAt DateTime?
+  emailVerifiedAt DateTime?
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
   deletedAt       DateTime?
 
   profile       Profile?
   refreshTokens RefreshToken[]
+  passwordResets PasswordResetToken[]
   otpCodes      OtpCode[]
 
   swipesGiven Swipe[] @relation("SwipesGiven")
@@ -164,6 +226,9 @@ model User {
   matchesAsB Match[] @relation("MatchUserB")
 
   messages     Message[]
+  pushTokens    PushToken[]
+  callsMade     Call[] @relation("CallCaller")
+  callsReceived Call[] @relation("CallCallee")
   blocksMade   Block[]   @relation("BlocksMade")
   blocksGot    Block[]   @relation("BlocksReceived")
   reportsMade  Report[]  @relation("ReportsMade")
@@ -171,13 +236,38 @@ model User {
 
   auditResponses AuditResponse[]
   karmaEvents    KarmaEvent[]
+  unlocks        Unlock[]
   notifications  Notification[]
   subscription   Subscription?
 
   coupleAsInitiator CoupleLink[] @relation("CoupleInitiator")
   coupleAsPartner   CoupleLink[] @relation("CouplePartner")
 
+  dailyPicks      DailyPick[] @relation("DailyPicksFor")
+  dailyPickedInto DailyPick[] @relation("DailyPicksOf")
+
   @@index([deletedAt])
+}
+
+/**
+ * A single-use password reset link.
+ *
+ * Only the sha256 is stored, like refresh tokens — the raw value exists in the
+ * email and nowhere else, so a database leak cannot be replayed into account
+ * takeovers. `usedAt` rather than deletion keeps a trail of resets.
+ */
+model PasswordResetToken {
+  id        String @id @default(uuid()) @db.Uuid
+  userId    String @db.Uuid
+  user      User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String @unique @db.VarChar(64)
+
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, usedAt])
+  @@index([expiresAt])
 }
 
 model RefreshToken {
@@ -240,6 +330,45 @@ model Profile {
   smoking        Frequency?
   workout        Frequency?
   kids           KidsPreference?
+  diet           Diet?
+  relationshipIntent RelationshipIntent?
+
+  /**
+   * Sensitive by nature, so both are nullable and both offer an explicit
+   * "prefer not to say" — leaving the question unanswered and declining to
+   * answer it are different things, and only the user should decide which.
+   */
+  religion  Religion?
+  sexuality Sexuality?
+
+  /**
+   * Whether they already have children. `kids` stays the separate question of
+   * whether they *want* them — the design asks both, and one enum could not
+   * express "has children, still unsure about more".
+   */
+  hasChildren HasChildren?
+  pets        Pets?
+
+  /**
+   * Selfie verification. `verifiedAt` is set only on APPROVED, so a badge can
+   * never outlive a later revocation — the status is the authority.
+   */
+  verification   VerificationStatus @default(NONE)
+  verifiedAt     DateTime?
+  /// The selfie under review. Cleared once a decision is made.
+  verificationPhotoUrl String? @db.VarChar(500)
+
+  /**
+   * Counters behind the design's "Replies fast" badge.
+   *
+   * A rolling ratio rather than a stored median: it updates in O(1) as messages
+   * are sent, and one reply three days late costs a single point instead of
+   * dragging a mean the way it would. Only *replies* are counted — a message
+   * following your own message is not one, so a talkative user cannot inflate
+   * this by messaging into silence.
+   */
+  replyCount     Int @default(0)
+  fastReplyCount Int @default(0)
 
   // --- Birth details (design: onboarding step 4, drives COSMIC mode) ---------
   // Minutes past local midnight rather than a timestamp: a birth time is a wall
@@ -249,6 +378,10 @@ model Profile {
   birthPlace       String? @db.VarChar(120)
   birthLatitude    Float?
   birthLongitude   Float?
+  // The birth place's UTC offset. Needed because the ascendant moves a whole
+  // sign every two hours, so guessing the zone from longitude alone is not good
+  // enough for a rising sign. Null falls back to mean solar time — see chart.ts.
+  birthTzOffsetMinutes Int?
   // Derived from dateOfBirth on write and cached so discovery does not have to
   // recompute it per candidate.
   sunSign          String? @db.VarChar(20)
@@ -308,6 +441,12 @@ model ProfilePrompt {
   @@index([promptId])
 }
 
+enum MediaKind {
+  IMAGE
+  VIDEO
+}
+
+/// Named Photo for history; it carries video too — see `kind`.
 model Photo {
   id         String  @id @default(uuid()) @db.Uuid
   profileId  String  @db.Uuid
@@ -318,6 +457,14 @@ model Photo {
   height     Int?
   position   Int      @default(0)
   createdAt  DateTime @default(now())
+
+  kind MediaKind @default(IMAGE)
+  /**
+   * Videos need a still for the grid — a tile cannot decode a clip just to show
+   * something. Null for images, where `url` is already the still.
+   */
+  thumbnailUrl String? @db.VarChar(500)
+  durationMs   Int?
 
   // position 0 is the primary photo — enforced by the unique constraint
   // rather than a nullable isPrimary flag that could drift out of sync.
@@ -362,8 +509,13 @@ model Preference {
   maxHeightCm    Int?
   educationIn    EducationLevel[]
   drinkingIn     Frequency[]
+  /// The design's Lifestyle filter row. `workout` was on the profile long
+  /// before it was filterable, which is why this arrived later than its peers.
+  workoutIn      Frequency[]
   smokingIn      Frequency[]
   kidsIn         KidsPreference[]
+  dietIn         Diet[]
+  intentionsIn   RelationshipIntent[]
   /** Only surface people who have answered at least one prompt. */
   requirePrompts Boolean          @default(false)
 
@@ -405,10 +557,106 @@ model Match {
   unmatchedById String?   @db.Uuid
 
   messages Message[]
+  calls    Call[]
 
   @@unique([userAId, userBId])
   @@index([userAId, unmatchedAt, lastMessageAt])
   @@index([userBId, unmatchedAt, lastMessageAt])
+}
+
+enum MessageKind {
+  TEXT
+  IMAGE
+  AUDIO
+}
+
+enum DevicePlatform {
+  IOS
+  ANDROID
+}
+
+/**
+ * A device that can receive push notifications.
+ *
+ * `token` is unique across the whole table, not per user: it identifies a
+ * physical device, so when someone signs out and a second person signs in on
+ * the same phone the row must *move* to the new owner. Keying per user would
+ * leave the first account still receiving the second one's notifications.
+ */
+model PushToken {
+  id     String @id @default(uuid()) @db.Uuid
+  userId String @db.Uuid
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  token    String         @unique @db.VarChar(255)
+  platform DevicePlatform
+
+  createdAt DateTime @default(now())
+  /// Refreshed on every registration so dead devices can be pruned later.
+  lastUsedAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+enum CallKind {
+  VOICE
+  VIDEO
+}
+
+/// Terminal states are everything except RINGING and ONGOING.
+enum CallStatus {
+  /// Offered, not yet answered.
+  RINGING
+  /// Answered and connected.
+  ONGOING
+  /// Answered, then hung up by either side.
+  ENDED
+  /// The callee actively refused.
+  DECLINED
+  /// Nobody answered before the ring timeout.
+  MISSED
+  /// The caller hung up before it was answered.
+  CANCELLED
+}
+
+/**
+ * One call attempt between the two people in a match.
+ *
+ * A row is written when the phone starts ringing, not when it connects, so a
+ * missed or declined call still leaves the trace the chat timeline shows. The
+ * media itself never touches this server — LiveKit carries it — so there is
+ * nothing here but who called whom, when, and how it ended.
+ */
+model Call {
+  id      String @id @default(uuid()) @db.Uuid
+  matchId String @db.Uuid
+  match   Match  @relation(fields: [matchId], references: [id], onDelete: Cascade)
+
+  callerId String @db.Uuid
+  caller   User   @relation("CallCaller", fields: [callerId], references: [id], onDelete: Cascade)
+  calleeId String @db.Uuid
+  callee   User   @relation("CallCallee", fields: [calleeId], references: [id], onDelete: Cascade)
+
+  kind   CallKind
+  status CallStatus @default(RINGING)
+
+  /// The LiveKit room. Unique so a stale offer can never be joined twice.
+  roomName String @unique @db.VarChar(120)
+
+  createdAt   DateTime  @default(now())
+  /// When the callee accepted. Null unless the call actually connected.
+  answeredAt  DateTime?
+  endedAt     DateTime?
+  /// Who hung up. Null when the call was never answered.
+  endedById   String?   @db.Uuid
+
+  /// Denormalised on end so the timeline does not recompute it per row.
+  durationSec Int?
+
+  /// Only one live call per match at a time — see `startCall`.
+  @@index([matchId, status])
+  @@index([calleeId, status])
+  @@index([matchId, createdAt])
 }
 
 model Message {
@@ -417,7 +665,19 @@ model Message {
   match    Match   @relation(fields: [matchId], references: [id], onDelete: Cascade)
   senderId String  @db.Uuid
   sender   User    @relation(fields: [senderId], references: [id], onDelete: Cascade)
+
+  kind MessageKind @default(TEXT)
+
+  /// Stays non-null so every existing read keeps working; media messages carry
+  /// an empty string unless the sender typed a caption.
   body     String  @db.VarChar(2000)
+
+  /// Set for IMAGE and AUDIO only.
+  mediaUrl        String? @db.VarChar(500)
+  /// Milliseconds, for the voice bubble's duration label.
+  mediaDurationMs Int?
+  mediaWidth      Int?
+  mediaHeight     Int?
 
   createdAt DateTime  @default(now())
   readAt    DateTime?
@@ -527,6 +787,20 @@ model CoupleLink {
   inviteCode String           @unique @db.VarChar(12)
   status     CoupleLinkStatus @default(PENDING)
 
+  // --- Partner entered by hand ----------------------------------------------
+  // Filled when the initiator types their partner's details instead of waiting
+  // for them to join, and read only while `partnerId` is null. They are exactly
+  // the inputs `lib/chart.ts` needs, so a couple can be scored without the
+  // partner ever holding an account; once they accept the invite their own
+  // profile takes over and these are ignored.
+  partnerName            String?   @db.VarChar(50)
+  partnerDateOfBirth     DateTime? @db.Date
+  partnerBirthTimeMinutes Int?
+  partnerBirthPlace      String?   @db.VarChar(120)
+  partnerBirthLatitude   Float?
+  partnerBirthLongitude  Float?
+  partnerBirthTzOffsetMinutes Int?
+
   createdAt  DateTime  @default(now())
   acceptedAt DateTime?
   endedAt    DateTime?
@@ -564,6 +838,64 @@ model KarmaEvent {
   @@index([userId, createdAt])
 }
 
+/**
+ * A thing the user has paid Karma to see. Existence of the row *is* the
+ * entitlement — the spend and this row are written in one transaction, so a
+ * charged user can never end up without their unlock.
+ *
+ * `subjectId` is the other user for a profile reveal and the match for a report;
+ * it is deliberately untyped because the kinds point at different tables.
+ */
+model Unlock {
+  id     String @id @default(uuid()) @db.Uuid
+  userId String @db.Uuid
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  kind UnlockKind
+
+  /**
+   * What was unlocked. A user or match id for most kinds, but RECENT_INTEREST
+   * buys a 12-hour window and names it `YYYY-MM-DDTHH` — so this cannot be a
+   * uuid column, even though most rows still hold one.
+   */
+  subjectId String @db.VarChar(64)
+
+  /** What it cost, for the history screen and for refunds if one is ever needed. */
+  cost      Int
+  createdAt DateTime @default(now())
+
+  @@unique([userId, kind, subjectId])
+  @@index([userId, createdAt])
+}
+
+/**
+ * One slot in "Your Daily 10". The batch is persisted rather than recomputed
+ * because it has to be the *same* ten all day: a user who unlocks slot 7 and
+ * reopens the app must find the same person there, and a recomputed list would
+ * shuffle as soon as anyone's `lastActiveAt` moved.
+ *
+ * `day` is midnight in the app timezone, not UTC — see `dayKey()` in
+ * `services/daily.service.ts`.
+ */
+model DailyPick {
+  id     String @id @default(uuid()) @db.Uuid
+  userId String @db.Uuid
+  user   User   @relation("DailyPicksFor", fields: [userId], references: [id], onDelete: Cascade)
+
+  targetId String @db.Uuid
+  target   User   @relation("DailyPicksOf", fields: [targetId], references: [id], onDelete: Cascade)
+
+  day      DateTime @db.Date
+  position Int
+  /** Snapshotted at build time so the card does not re-score as profiles change. */
+  score     Int?
+  createdAt DateTime @default(now())
+
+  @@unique([userId, day, position])
+  @@unique([userId, day, targetId])
+  @@index([userId, day])
+}
+
 // ---------------------------------------------------------------------------
 // Subscription
 // ---------------------------------------------------------------------------
@@ -575,6 +907,10 @@ model Subscription {
 
   tier   SubscriptionTier   @default(FREE)
   status SubscriptionStatus @default(ACTIVE)
+
+  /** Which billing period was bought, e.g. `beyond-3m`. Null while on FREE. */
+  planId       String? @db.VarChar(40)
+  periodMonths Int?
 
   startedAt DateTime  @default(now())
   expiresAt DateTime?
@@ -639,6 +975,116 @@ model Report {
   createdAt  DateTime  @default(now())
   reviewedAt DateTime?
 
+  /// Who claimed or resolved it. Null while PENDING.
+  reviewedById String?    @db.Uuid
+  reviewedBy   AdminUser? @relation(fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  /// What was done on ACTIONED, and why — the next moderator needs both.
+  outcome      ReportOutcome?
+  resolutionNote String?      @db.VarChar(500)
+
   @@index([reportedId, status])
   @@index([status, createdAt])
+}
+
+/// What a moderator did about a report.
+enum Religion {
+  HINDU
+  MUSLIM
+  CHRISTIAN
+  SIKH
+  BUDDHIST
+  JAIN
+  SPIRITUAL_NOT_RELIGIOUS
+  NO_RELIGION
+  PREFER_NOT_TO_SAY
+}
+
+enum Sexuality {
+  STRAIGHT
+  GAY
+  LESBIAN
+  BISEXUAL
+  ASEXUAL
+  PREFER_NOT_TO_SAY
+}
+
+enum HasChildren {
+  YES
+  NO
+  PREFER_NOT_TO_SAY
+}
+
+enum Pets {
+  DOG
+  CAT
+  BOTH
+  OTHER
+  NONE
+  PREFER_NOT_TO_SAY
+}
+
+enum VerificationStatus {
+  /// Never submitted a selfie.
+  NONE
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum ReportOutcome {
+  WARN
+  HIDE_PHOTO
+  SUSPEND
+  BAN
+}
+
+enum AdminRole {
+  /// Works the queue: claim, resolve, suspend, ban.
+  MODERATOR
+  /// Also edits catalogues and manages other admins.
+  ADMIN
+}
+
+/**
+ * Console operators. Deliberately a separate table rather than a role on `User`:
+ * an admin session can read reports and end accounts, so it must not be
+ * obtainable through the app's phone + OTP flow. The two never share a code path.
+ */
+model AdminUser {
+  id           String    @id @default(uuid()) @db.Uuid
+  email        String    @unique @db.VarChar(255)
+  passwordHash String    @db.VarChar(120)
+  name         String    @db.VarChar(80)
+  role         AdminRole @default(MODERATOR)
+  isActive     Boolean   @default(true)
+
+  lastLoginAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  actions         AdminAction[]
+  reviewedReports Report[]
+}
+
+/**
+ * One row per console mutation. Without this there is no way to answer "who
+ * banned this account", which is the first question asked when one is disputed.
+ */
+model AdminAction {
+  id      String    @id @default(uuid()) @db.Uuid
+  adminId String    @db.Uuid
+  admin   AdminUser @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  /// `report.resolve`, `user.ban`, `user.restore` …
+  action String @db.VarChar(60)
+  /// `user` / `report` and its id, kept loose so new subjects need no migration.
+  subjectType String @db.VarChar(30)
+  subjectId   String @db.Uuid
+  reason      String? @db.VarChar(500)
+
+  createdAt DateTime @default(now())
+
+  @@index([subjectType, subjectId, createdAt])
+  @@index([adminId, createdAt])
 }

@@ -1,4 +1,4 @@
-import { formatDistanceToNowStrict } from 'date-fns';
+import { format, formatDistanceToNowStrict, isToday, isYesterday } from 'date-fns';
 import { useRouter } from 'expo-router';
 import { Bell, Heart, MessageCircle, Sparkles, Users } from 'lucide-react-native';
 import { ActivityIndicator, FlatList, Pressable, View } from 'react-native';
@@ -7,7 +7,7 @@ import { Screen } from '@/components/ui/screen';
 import { Txt } from '@/components/ui/text';
 import { useMarkNotificationsRead, useNotifications } from '@/features/engagement/hooks';
 import { sampled } from '@/theme/tokens';
-import type { NotificationType } from '@/types/api';
+import type { AppNotification, NotificationType } from '@/types/api';
 
 const ICONS: Record<NotificationType, typeof Bell> = {
   MATCH_NEW: Sparkles,
@@ -51,22 +51,31 @@ export default function NotificationsScreen() {
       </View>
 
       <FlatList
-        data={data?.notifications ?? []}
-        keyExtractor={(n) => n.id}
+        data={withDayHeadings(data?.notifications ?? [])}
+        keyExtractor={(row) => (row.kind === 'day' ? `day-${row.label}` : row.item.id)}
         onRefresh={() => void refetch()}
         refreshing={isRefetching}
         contentContainerClassName="pb-6"
         ListEmptyComponent={
           <View className="items-center gap-2 px-5 py-16">
             <Txt variant="title" className="text-center">
-              Nothing yet
+              Nothing here yet
             </Txt>
             <Txt variant="body" className="text-center">
-              Matches, likes and messages will show up here.
+              Your connections and updates will show up here
             </Txt>
           </View>
         }
-        renderItem={({ item }) => {
+        renderItem={({ item: row }) => {
+          if (row.kind === 'day') {
+            return (
+              <Txt variant="caption" className="px-5 pb-1 pt-4">
+                {row.label}
+              </Txt>
+            );
+          }
+
+          const item = row.item;
           const Icon = ICONS[item.type];
           const matchId = item.data?.matchId;
 
@@ -104,4 +113,38 @@ export default function NotificationsScreen() {
       />
     </Screen>
   );
+}
+
+type Row =
+  | { kind: 'day'; label: string }
+  | { kind: 'item'; item: AppNotification };
+
+/**
+ * Interleaves the design's day headings ("Today, May 2" / "Yesterday, May 1" /
+ * "Earlier") into the list.
+ *
+ * Anything older than yesterday collects under one "Earlier" heading rather than
+ * getting a date of its own — the design stops distinguishing past that point,
+ * and a heading per day would push the list apart for no gain.
+ */
+function withDayHeadings(notifications: AppNotification[]): Row[] {
+  const rows: Row[] = [];
+  let last = '';
+
+  for (const item of notifications) {
+    const at = new Date(item.createdAt);
+    const label = isToday(at)
+      ? `Today, ${format(at, 'MMM d')}`
+      : isYesterday(at)
+        ? `Yesterday, ${format(at, 'MMM d')}`
+        : 'Earlier';
+
+    if (label !== last) {
+      rows.push({ kind: 'day', label });
+      last = label;
+    }
+    rows.push({ kind: 'item', item });
+  }
+
+  return rows;
 }

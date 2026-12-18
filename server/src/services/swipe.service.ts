@@ -1,6 +1,7 @@
 import { ApiError } from '../lib/errors';
 import { prisma } from '../lib/prisma';
 import type { SwipeAction } from '../generated/prisma/enums';
+import { scoreMany } from './compatibility.service';
 
 /**
  * A Match row always stores its pair sorted, so [a,b] and [b,a] collide on the
@@ -119,15 +120,54 @@ export async function likesSince(userId: string, since: Date): Promise<number> {
   });
 }
 
-/** People who liked you but whom you have not swiped on yet. */
-export async function listLikesReceived(userId: string, limit: number) {
+/**
+ * One entry in Recent Interest.
+ *
+ * A **locked** entry carries no name, no photo and no user id — only when it
+ * arrived. This mirrors the rule the daily deck already follows: the identity is
+ * the thing being sold, so it must not travel to a client that has not paid for
+ * it. Blurring on the device would leave the answer sitting in the response.
+ */
+export interface LikeReceivedEntry {
+  action: 'LIKE' | 'SUPERLIKE';
+  createdAt: Date;
+  locked: boolean;
+  /**
+   * The design's tile caption. Safe on a locked entry: it describes the pair,
+   * not the person, so it gives away nothing the lock is selling.
+   */
+  strapline: string | null;
+  swiper: {
+    id: string;
+    profile: {
+      displayName: string;
+      dateOfBirth: Date;
+      city: string | null;
+      photos: { url: string }[];
+    } | null;
+  } | null;
+}
+
+/**
+ * People who liked you but whom you have not swiped on yet.
+ *
+ * `reveal` decides what actually leaves the server for each entry. Callers pass
+ * a predicate rather than a boolean because visibility is per-entry: a
+ * subscriber sees everything, while a Karma purchase only covers the likes that
+ * arrived inside the window it bought.
+ */
+export async function listLikesReceived(
+  userId: string,
+  limit: number,
+  reveal: (likedAt: Date) => boolean = () => true,
+): Promise<LikeReceivedEntry[]> {
   const swiped = await prisma.swipe.findMany({
     where: { swiperId: userId },
     select: { swipeeId: true },
   });
   const swipedIds = swiped.map((s) => s.swipeeId);
 
-  return prisma.swipe.findMany({
+  const rows = await prisma.swipe.findMany({
     where: {
       swipeeId: userId,
       action: { in: ['LIKE', 'SUPERLIKE'] },
@@ -153,5 +193,28 @@ export async function listLikesReceived(userId: string, limit: number) {
         },
       },
     },
+  });
+
+  // One batched pass, like the deck's. Computed for locked entries too: the
+  // strapline is the only thing a locked tile has to show.
+  const scores = await scoreMany(
+    userId,
+    rows.map((r) => r.swiper.id),
+    'TERRA',
+  );
+
+  // The strip happens here, after the query, so there is exactly one place that
+  // decides what a locked entry looks like. Returning `swiper: null` rather than
+  // an emptied object means a client cannot accidentally render a blank card as
+  // though it were a real person.
+  return rows.map((row) => {
+    const locked = !reveal(row.createdAt);
+    return {
+      action: row.action as 'LIKE' | 'SUPERLIKE',
+      createdAt: row.createdAt,
+      locked,
+      strapline: scores.get(row.swiper.id)?.strapline ?? null,
+      swiper: locked ? null : row.swiper,
+    };
   });
 }

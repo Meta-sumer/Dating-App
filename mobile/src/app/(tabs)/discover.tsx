@@ -1,12 +1,21 @@
 import { useRouter } from 'expo-router';
-import { Heart, SlidersHorizontal, X } from 'lucide-react-native';
+import {
+  CloudOff,
+  Heart,
+  SearchX,
+  SlidersHorizontal,
+  UserRoundPen,
+  X,
+} from 'lucide-react-native';
 import { ActivityIndicator, Pressable, ScrollView, View } from 'react-native';
 
+import { DailyPreview } from '@/components/discovery/daily-preview';
 import { ModeToggle } from '@/components/discovery/mode-toggle';
 import { HeroCard } from '@/components/profile/hero-card';
 import { PhotoMosaic } from '@/components/profile/photo-mosaic';
 import { ProfileChips } from '@/components/profile/chips';
-import { Button } from '@/components/ui/button';
+import { ZodiacChips } from '@/components/profile/zodiac-chips';
+import { EmptyState } from '@/components/ui/empty-state';
 import { Screen } from '@/components/ui/screen';
 import { Txt } from '@/components/ui/text';
 import { Wordmark } from '@/components/ui/wordmark';
@@ -14,7 +23,7 @@ import { useDeck, useSwipe } from '@/features/discovery/hooks';
 import { useSubscription } from '@/features/engagement/hooks';
 import { useMyProfile, useSavePreferences } from '@/features/profile/hooks';
 import { toApiError } from '@/lib/api';
-import { sampled } from '@/theme/tokens';
+import { colors, sampled } from '@/theme/tokens';
 import type { DiscoveryMode, SwipeAction } from '@/types/api';
 
 export default function DiscoverScreen() {
@@ -34,16 +43,32 @@ export default function DiscoverScreen() {
   const mode: DiscoveryMode = card?.mode ?? profile?.preference?.mode ?? 'TERRA';
   const cosmicUnlocked = subscription?.entitlements.canUseCosmicMode ?? false;
 
+  // The whole deck surface inverts in COSMIC. Driven by the same server-reported
+  // `mode` as the toggle, so an unentitled COSMIC preference never darkens a
+  // screen that is actually serving TERRA results.
+  const cosmic = mode === 'COSMIC';
+  const tone = cosmic ? ('cosmic' as const) : ('light' as const);
+  const cardClass = cosmic
+    ? 'border-cosmic-border bg-cosmic-surface'
+    : 'border-ink-300/30 bg-ink-50';
+  // Passed to Txt as a tone rather than appended as a colour class — see the
+  // note in components/ui/text.tsx about conflicting NativeWind utilities.
+  const txtTone = cosmic ? ('cosmic' as const) : ('light' as const);
+
   function act(action: SwipeAction) {
     if (!card) return;
     swipe.mutate({ targetUserId: card.userId, action });
   }
 
   const swipeError = swipe.error ? toApiError(swipe.error) : null;
+  const deckError = error ? toApiError(error) : null;
 
   return (
-    <Screen edges={['top']} contentClassName="px-5">
-      <Header onFilter={() => router.push('/filter')} />
+    <Screen edges={['top']} contentClassName="px-5" tone={tone}>
+      <Header onFilter={() => router.push('/filter')} cosmic={cosmic} />
+
+      {/* The design leads with the daily card, then the lens toggle, then the deck. */}
+      <DailyPreview onOpen={() => router.push('/daily')} />
 
       <View className="pb-3">
         <ModeToggle
@@ -68,34 +93,49 @@ export default function DiscoverScreen() {
         <Centered>
           <ActivityIndicator size="large" color={sampled.action} />
         </Centered>
+      ) : deckError?.code === 'PROFILE_INCOMPLETE' || deckError?.code === 'PROFILE_MISSING' ? (
+        // The deck is not empty — it was never asked for. Sending the user to
+        // fix their profile is the only useful thing this screen can do.
+        <EmptyState
+          Icon={UserRoundPen}
+          title="Complete your profile"
+          body="Add a photo and your basics so we can start showing you people."
+          actionLabel="Finish setting up"
+          onAction={() => router.push('/(onboarding)/name')}
+          tone={tone}
+        />
       ) : error ? (
-        <Centered>
-          <Txt variant="title" className="text-center">
-            Couldn&apos;t load your deck
-          </Txt>
-          <Txt variant="body" className="text-center">
-            {toApiError(error).message}
-          </Txt>
-          <Button title="Try again" onPress={() => void refetch()} fullWidth={false} />
-        </Centered>
+        <EmptyState
+          Icon={CloudOff}
+          title="Couldn’t load your deck"
+          body={toApiError(error).message}
+          actionLabel="Try again"
+          onAction={() => void refetch()}
+          tone={tone}
+        />
       ) : !card ? (
-        <Centered>
-          <Txt variant="title" className="text-center">
-            You&apos;re all caught up
-          </Txt>
-          <Txt variant="body" className="text-center">
-            No new profiles nearby right now. Widen your distance or age range in Profile.
-          </Txt>
-          <Button title="Refresh" onPress={() => void refetch()} fullWidth={false} />
-        </Centered>
+        <EmptyState
+          Icon={SearchX}
+          title="No matches found"
+          body="Try adjusting your preferences to explore more connections."
+          actionLabel="Adjust filters"
+          onAction={() => router.push('/filter')}
+          tone={tone}
+        />
       ) : (
         <>
           {/* The design scrolls one whole profile rather than stacking swipeable
               cards, so the deck's head is rendered as a page and the action bar
               floats above it. */}
           <ScrollView
+            // Bounded to the space left over, not to its content. Without this
+            // the ScrollView grows past the screen, so the profile cannot be
+            // scrolled and the absolutely-placed action bar anchors to the
+            // bottom of that overflow rather than to the bottom of the screen.
+            className="flex-1"
             showsVerticalScrollIndicator={false}
-            contentContainerClassName="gap-4 pb-32"
+            // No bottom overlay to clear now that the action bar sits below.
+            contentContainerClassName="gap-4 pb-2"
             // Reset to the top when the next profile takes the head of the deck.
             key={card.userId}
           >
@@ -104,7 +144,9 @@ export default function DiscoverScreen() {
               displayName={card.displayName}
               age={card.age}
               distanceKm={card.distanceKm}
-              strapline={card.bio}
+              strapline={card.strapline ?? card.bio}
+              isVerified={card.isVerified}
+              repliesFast={card.repliesFast}
               likedYou={card.likedYou}
               matchScore={card.matchScore}
               mode={card.mode}
@@ -120,8 +162,13 @@ export default function DiscoverScreen() {
               smoking={card.smoking}
               workout={card.workout}
               kids={card.kids}
+              diet={card.diet}
+              relationshipIntent={card.relationshipIntent}
               pronouns={card.pronouns}
+              tone={tone}
             />
+
+            {cosmic ? <ZodiacChips chart={card.chart} tone="cosmic" /> : null}
 
             <PhotoMosaic photos={card.photos.slice(1)} />
 
@@ -129,33 +176,38 @@ export default function DiscoverScreen() {
             {card.prompts.map((p) => (
               <View
                 key={p.slug}
-                className="gap-2 rounded-[24px] border border-ink-300/30 bg-ink-50 p-4"
+                className={`gap-2 rounded-[24px] border p-4 ${cardClass}`}
               >
-                <Txt variant="heading" className="font-body-medium">
+                <Txt variant="heading" tone={txtTone} className="font-body-medium">
                   {p.question}
                 </Txt>
-                <Txt variant="body">{p.answer}</Txt>
+                <Txt variant="body" tone={txtTone}>{p.answer}</Txt>
               </View>
             ))}
 
             {card.bio ? (
-              <View className="gap-2 rounded-[24px] border border-ink-300/30 bg-ink-50 p-4">
-                <Txt variant="heading" className="font-body-medium">
-                  About {card.displayName}
+              <View className={`gap-2 rounded-[24px] border p-4 ${cardClass}`}>
+                <Txt variant="heading" tone={txtTone} className="font-body-medium">
+                  What Matters to you
                 </Txt>
-                <Txt variant="body">{card.bio}</Txt>
+                <Txt variant="body" tone={txtTone}>{card.bio}</Txt>
               </View>
             ) : null}
 
             {card.interests.length > 0 ? (
-              <View className="gap-3 rounded-[24px] border border-ink-300/30 bg-ink-50 p-4">
-                <Txt variant="heading" className="font-body-medium">
+              <View className={`gap-3 rounded-[24px] border p-4 ${cardClass}`}>
+                <Txt variant="heading" tone={txtTone} className="font-body-medium">
                   Interests
                 </Txt>
                 <View className="flex-row flex-wrap gap-2">
                   {card.interests.map((i) => (
-                    <View key={i.slug} className="rounded-full bg-ink-300/10 px-2.5 py-2">
-                      <Txt variant="caption" className="text-ink-900">
+                    <View
+                      key={i.slug}
+                      className={`rounded-full px-2.5 py-2 ${cosmic ? 'bg-cosmic-raised' : 'bg-ink-300/10'}`}
+                    >
+                      {/* A caption that wants primary weight, so it names its own
+                          colour — which now wins over the tone by design. */}
+                      <Txt variant="caption" className={cosmic ? 'text-cosmic-textPrimary' : 'text-ink-900'}>
                         {i.emoji ? `${i.emoji} ` : ''}
                         {i.label}
                       </Txt>
@@ -164,27 +216,39 @@ export default function DiscoverScreen() {
                 </View>
               </View>
             ) : null}
+            {/* Last in the scroll rather than pinned over it: the buttons come
+                into view at the end of the profile, the same way the cards
+                above them do. */}
+            <ActionBar
+              onPass={() => act('PASS')}
+              onLike={() => act('LIKE')}
+              busy={swipe.isPending}
+            />
           </ScrollView>
-
-          <ActionBar onPass={() => act('PASS')} onLike={() => act('LIKE')} busy={swipe.isPending} />
         </>
       )}
     </Screen>
   );
 }
 
-function Header({ onFilter }: { onFilter: () => void }) {
+function Header({ onFilter, cosmic }: { onFilter: () => void; cosmic: boolean }) {
+  const iconColor = cosmic ? colors.cosmic.textPrimary : sampled.textPrimary;
+  const buttonClass = cosmic
+    ? 'border-cosmic-border bg-cosmic-surface'
+    : 'border-ink-300 bg-ink-50';
   return (
     <View className="flex-row items-center justify-between py-2">
-      <Wordmark size="sm" />
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Filters"
-        onPress={onFilter}
-        className="h-10 w-10 items-center justify-center rounded-xl border border-ink-300 bg-ink-50"
-      >
-        <SlidersHorizontal size={20} color={sampled.textPrimary} />
-      </Pressable>
+      <Wordmark size="sm" tone={cosmic ? 'cosmic' : 'light'} />
+      <View className="flex-row gap-2">
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Filters"
+          onPress={onFilter}
+          className={`h-10 w-10 items-center justify-center rounded-xl border ${buttonClass}`}
+        >
+          <SlidersHorizontal size={20} color={iconColor} />
+        </Pressable>
+      </View>
     </View>
   );
 }
@@ -198,6 +262,12 @@ function Centered({ children }: { children: React.ReactNode }) {
  * like is filled. The design has no superlike control, so the API's SUPERLIKE
  * action is simply not reachable from this screen.
  */
+/**
+ * The end of the profile, not an overlay.
+ *
+ * The buttons are the last thing in the scroll, so they arrive after the cards
+ * rather than sitting over the photos — nothing ever passes underneath them.
+ */
 function ActionBar({
   onPass,
   onLike,
@@ -208,7 +278,7 @@ function ActionBar({
   busy: boolean;
 }) {
   return (
-    <View className="absolute bottom-4 left-0 right-0 flex-row items-center gap-4">
+    <View className="flex-row items-center gap-4 pb-1 pt-2">
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="Pass"

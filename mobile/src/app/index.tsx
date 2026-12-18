@@ -20,7 +20,9 @@ export default function Index() {
     );
   }
 
-  if (status === 'signedOut') return <Redirect href="/(auth)/phone" />;
+  // Get started, not the phone screen: email, Google, Apple and phone all start
+  // from there now.
+  if (status === 'signedOut') return <Redirect href="/(auth)/get-started" />;
   if (needsOnboarding) return <Redirect href="/(onboarding)/intent" />;
 
   return <Redirect href="/(tabs)/discover" />;

@@ -95,6 +95,18 @@ export default function CoupleScreen() {
         </View>
       ) : (
         <>
+          {/* The guided route: your details, then theirs — which works even if
+              they never sign up, since the chart only needs birth details. */}
+          <View className="gap-3 rounded-[24px] border border-ink-300/30 bg-ink-50 p-4">
+            <Txt variant="heading" className="font-body-medium">
+              Set up together
+            </Txt>
+            <Txt variant="body">
+              Add your details and your partner&apos;s to see your compatibility straight away.
+            </Txt>
+            <Button title="Start setup" onPress={() => router.push('/couple/name')} />
+          </View>
+
           <View className="gap-3 rounded-[24px] border border-ink-300/30 bg-ink-50 p-4">
             <Txt variant="heading" className="font-body-medium">
               Invite your partner

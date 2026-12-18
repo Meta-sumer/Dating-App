@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A newer push to the same branch makes the older run pointless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Three separate installs, deliberately: CLAUDE.md forbids a root workspace
+  # because hoisting breaks Metro. Running them as a matrix keeps one package's
+  # failure from hiding another's.
+  check:
+    name: ${{ matrix.package }}
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [server, mobile, admin]
+
+    defaults:
+      run:
+        working-directory: ${{ matrix.package }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ${{ matrix.package }}/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      # Prisma's client is generated into src/generated and gitignored, so
+      # nothing in server/ typechecks until it exists.
+      - name: Generate Prisma client
+        if: matrix.package == 'server'
+        run: npm run prisma:generate
+        env:
+          # Never connected to — generation only needs the URL to parse.
+          DATABASE_URL: postgresql://ci:ci@localhost:5432/ci?schema=public
+
+      - name: Typecheck
+        run: npm run typecheck
+        env:
+          DATABASE_URL: postgresql://ci:ci@localhost:5432/ci?schema=public
+          JWT_ACCESS_SECRET: ci-access-secret-not-a-real-key-0123456789
+          JWT_REFRESH_SECRET: ci-refresh-secret-not-a-real-key-0123456789
+
+      - name: Test
+        # admin has no suite yet; the others fail if their tests are missing.
+        if: matrix.package != 'admin'
+        run: npm test
+        env:
+          DATABASE_URL: postgresql://ci:ci@localhost:5432/ci?schema=public
+          JWT_ACCESS_SECRET: ci-access-secret-not-a-real-key-0123456789
+          JWT_REFRESH_SECRET: ci-refresh-secret-not-a-real-key-0123456789
+
+      - name: Build
+        if: matrix.package == 'admin'
+        run: npm run build

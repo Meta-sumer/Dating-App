@@ -1,14 +1,17 @@
 import type { NotificationType } from '../generated/prisma/enums';
 import { prisma } from '../lib/prisma';
+import { logger } from '../lib/logger';
 import { emitToUser } from '../realtime/bus';
+import * as push from './push.service';
 
 /**
  * In-app notification feed. Rows are written wherever the triggering event
  * already happens (a new match, a new message) and pushed over the socket in the
  * same call, so an open app updates without a refetch.
  *
- * This is not push notification delivery — there is no APNs/FCM wiring yet, so a
- * backgrounded app sees these only when it next opens.
+ * Every notification in the product goes through `create`, so push delivery
+ * hangs off it rather than off each caller — a new notification type gets a
+ * push without anyone remembering to add one.
  */
 
 export interface CreateInput {
@@ -32,6 +35,17 @@ export async function create(input: CreateInput): Promise<void> {
   });
 
   emitToUser(input.userId, 'notification:new', row);
+
+  // Best effort, and deliberately not awaited into the caller's failure path: a
+  // buzz that does not arrive must never fail the match or message that caused
+  // it. The row is already written and already on the socket.
+  void push
+    .sendToUser(input.userId, {
+      title: input.title,
+      body: input.body,
+      data: { ...input.data, notificationId: row.id, type: input.type },
+    })
+    .catch((err: unknown) => logger.debug({ err }, 'push delivery failed'));
 }
 
 export async function list(userId: string, limit = 50) {

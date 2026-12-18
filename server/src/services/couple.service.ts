@@ -37,8 +37,62 @@ export async function current(userId: string) {
       partnerId: true,
       initiator: { select: { id: true, profile: { select: { displayName: true } } } },
       partner: { select: { id: true, profile: { select: { displayName: true } } } },
+
+      partnerName: true,
+      partnerDateOfBirth: true,
+      partnerBirthTimeMinutes: true,
+      partnerBirthPlace: true,
     },
   });
+}
+
+export interface PartnerDetailsInput {
+  partnerName?: string | null;
+  /** YYYY-MM-DD */
+  partnerDateOfBirth?: string | null;
+  partnerBirthTimeMinutes?: number | null;
+  partnerBirthPlace?: string | null;
+  partnerBirthLatitude?: number | null;
+  partnerBirthLongitude?: number | null;
+  partnerBirthTzOffsetMinutes?: number | null;
+}
+
+/**
+ * Records a partner the initiator typed in rather than invited.
+ *
+ * Only the initiator of a still-pending link may write these: once the partner
+ * has accepted, they have a profile of their own, and letting hand-entered
+ * details keep overwriting it would leave two competing answers for the same
+ * person. Creates the link (and its invite code) when there is not one yet, so
+ * the onboarding flow does not have to invite first.
+ */
+export async function setPartnerDetails(userId: string, input: PartnerDetailsInput) {
+  const link = (await current(userId)) ?? (await invite(userId));
+
+  if (link.initiatorId !== userId) {
+    throw ApiError.forbidden(
+      'Only the person who started the link can add these',
+      'COUPLE_NOT_INITIATOR',
+    );
+  }
+  if (link.partnerId !== null) {
+    throw ApiError.conflict('Your partner has their own profile now', 'COUPLE_ALREADY_LINKED');
+  }
+
+  await prisma.coupleLink.update({
+    where: { id: link.id },
+    data: {
+      ...input,
+      // `undefined` leaves the column alone, `null` clears it — the date needs
+      // converting only in the third case.
+      partnerDateOfBirth:
+        input.partnerDateOfBirth == null
+          ? input.partnerDateOfBirth
+          : new Date(input.partnerDateOfBirth),
+    },
+  });
+
+  return current(userId);
 }
 
 export async function invite(userId: string) {

@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 import { ApiError } from '../lib/errors';
 import { prisma } from '../lib/prisma';
-import { photoUpload, publicUrlFor } from '../lib/upload';
+import { MAX_VIDEO_MS, photoUpload, publicUrlFor, videoUpload } from '../lib/upload';
 import { currentUserId, requireAuth } from '../middleware/auth';
 import { validate } from '../middleware/validate';
 import {
@@ -137,6 +137,71 @@ profileRouter.post('/me/photos/upload', photoUpload.single('file'), async (req, 
     width: dims.success ? dims.data.width : undefined,
     height: dims.success ? dims.data.height : undefined,
   });
+
+  res.status(201).json({ profile });
+});
+
+/**
+ * Video upload. Two parts in one request — the clip and the still the grid shows
+ * for it — because a video row without a thumbnail cannot be rendered, and two
+ * requests could leave exactly that.
+ */
+profileRouter.post(
+  '/me/photos/upload-video',
+  videoUpload.fields([
+    { name: 'file', maxCount: 1 },
+    { name: 'thumbnail', maxCount: 1 },
+  ]),
+  async (req, res) => {
+    const files = req.files as Record<string, Express.Multer.File[]> | undefined;
+    const video = files?.file?.[0];
+    const thumbnail = files?.thumbnail?.[0];
+
+    if (!video) throw ApiError.badRequest('No video uploaded', 'FILE_MISSING');
+    if (!thumbnail) throw ApiError.badRequest('No thumbnail uploaded', 'THUMBNAIL_MISSING');
+
+    const meta = z
+      .object({
+        width: z.coerce.number().int().positive().optional(),
+        height: z.coerce.number().int().positive().optional(),
+        durationMs: z.coerce.number().int().positive().max(MAX_VIDEO_MS).optional(),
+      })
+      .safeParse(req.body ?? {});
+
+    if (!meta.success) {
+      throw ApiError.badRequest(
+        `Videos must be ${MAX_VIDEO_MS / 1000} seconds or shorter`,
+        'VIDEO_TOO_LONG',
+      );
+    }
+
+    const profile = await profileService.addPhoto(currentUserId(req), {
+      url: publicUrlFor(req, video.filename),
+      storageKey: video.filename,
+      kind: 'VIDEO',
+      thumbnailUrl: publicUrlFor(req, thumbnail.filename),
+      width: meta.data.width,
+      height: meta.data.height,
+      durationMs: meta.data.durationMs,
+    });
+
+    res.status(201).json({ profile });
+  },
+);
+
+/**
+ * Photo verification: a selfie, reviewed by a human in the admin console.
+ *
+ * Reuses `photoUpload` so the same mime and size rules apply — a selfie is a
+ * photo, and there is no reason for it to be looser than the ones on a profile.
+ */
+profileRouter.post('/me/verification', photoUpload.single('file'), async (req, res) => {
+  if (!req.file) throw ApiError.badRequest('No file uploaded', 'FILE_MISSING');
+
+  const profile = await profileService.submitVerification(
+    currentUserId(req),
+    publicUrlFor(req, req.file.filename),
+  );
 
   res.status(201).json({ profile });
 });

@@ -1,5 +1,5 @@
 import { Tabs } from 'expo-router';
-import { Flame, Heart, MessageCircle, User } from 'lucide-react-native';
+import { Bell, Flame, Heart, MessageCircle, User } from 'lucide-react-native';
 
 import { colors, sampled } from '@/theme/tokens';
 
@@ -34,6 +34,13 @@ export default function TabsLayout() {
         options={{
           title: 'Chats',
           tabBarIcon: ({ color, size }) => <MessageCircle color={color} size={size} />,
+        }}
+      />
+      <Tabs.Screen
+        name="notifications"
+        options={{
+          title: 'Alerts',
+          tabBarIcon: ({ color, size }) => <Bell color={color} size={size} />,
         }}
       />
       <Tabs.Screen

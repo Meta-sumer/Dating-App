@@ -107,6 +107,8 @@ All routes are under `/api`. Auth is `Authorization: Bearer <accessToken>`.
 | `GET` | `/discovery/deck` | filtered + scored; carries `matchScore` and `mode` |
 | `POST` | `/discovery/swipe` | returns `{ matched, match? }` |
 | `GET` | `/discovery/likes` | people who liked you, not yet swiped |
+| `GET` | `/discovery/daily` | "Your Daily 10" — fixed for the day, locked slots carry no identity |
+| `POST` | `/discovery/daily/:position/unlock` | spends Karma to reveal one slot; **by position, not user id** |
 | `GET` | `/matches` | with last message + unread count |
 | `GET`/`POST` | `/matches/:matchId/messages` | cursor paginated |
 | `POST` | `/matches/:matchId/read` | |
@@ -117,7 +119,8 @@ All routes are under `/api`. Auth is `Authorization: Bearer <accessToken>`.
 | `GET` | `/prompts` | prompt catalogue |
 | `PUT` | `/profiles/me/lifestyle` · `/birth` · `/intent` · `/prompts` | all partial |
 | `GET`/`POST` | `/audit` | questions + answers; weights never sent |
-| `GET` | `/karma` | balance + ledger |
+| `GET` | `/karma` | balance + ledger + pack prices + unlock costs |
+| `POST` | `/karma/unlock` · `/karma/packs` | spend, and credit a pack |
 | `GET`/`POST`/`DELETE` | `/subscription` | entitlements; takes no payment |
 | `GET`/`POST` | `/couple` · `/couple/invite` · `/couple/accept` | `DELETE` ends the link |
 | `GET` | `/notifications` | + `POST /read`, `POST /:id/read` |
@@ -229,13 +232,29 @@ Verified against a real Postgres 17 container:
   present and correctly typed against the live API: the onboarding writes, the deck
   fields behind `HeroCard`/`ProfileChips`/`PhotoMosaic`, the new-connections split in
   the chat list, and `readAt` flipping after `POST /read` (the double-tick).
-- **NÉHO backend, 62 checks** — lifestyle/birth/prompt/intent writes and their
+- **NÉHO backend, 65 checks** — lifestyle/birth/prompt/intent writes and their
   validation, the audit (including cross-question option rejection and the fact weights
   never leave the server), karma idempotency and balance-equals-ledger, entitlements per
   tier, COSMIC silently downgrading to TERRA for an unentitled user, insight facet
   weights summing to 1, insight paywalled for FREE and refused for outsiders,
   notification ownership, couple invite/accept/reuse/self-invite, advanced filters, and
   the free daily like cap.
+- **Karma as currency, 23 checks** — costs, packs, and that a spend and the thing it
+  bought are one transaction: a parallel double-unlock charges once.
+- **Facets, 20 checks** — the four facets and their sub-facets, the resilience map, and
+  that a dimension nobody answered is absent rather than zero.
+- **Filters, 19 checks** — diet and relationship intentions round-trip, actually cut the
+  deck on Beyond, are ignored on the free plan, and an empty array means "no filter"
+  rather than "match nobody".
+- **Your Daily 10, 40 checks** — the batch is identical on a second read and survives a
+  swipe; exactly three slots are free; a locked slot carries no card, no name and no
+  photos; unlocking by position charges once and is free the second time; a position
+  outside the batch is a 404; Beyond reveals all ten and spends nothing.
+- **Cosmic charts, 22 checks** — sun/moon/rising/nakshatra are real values, the moon sign
+  agrees with the nakshatra once the ayanamsa is added back, `rising` is null exactly when
+  there is no birth time, and six birth times across a day give four or more different
+  rising signs (a constant would mean the ascendant was fake). The underlying maths is
+  separately checked against Meeus examples 12.a, 25.b and 47.a.
 - **Typecheck** — `server`: `tsc --noEmit` ✔ (exit 0).
 - `mobile`: `tsc --noEmit` ✔ (exit 0), `expo export --platform android` ✔
   (confirms NativeWind + Tailwind 3 + React Compiler on RN 0.86)
@@ -246,8 +265,8 @@ Verified against a real Postgres 17 container:
 
 Still not verified:
 
-- No automated test suite — the above was driven by throwaway scripts, not committed
-  tests. Everything is a manual re-run today.
+- No automated test suite — the above (312 checks across ten scripts) was driven by
+  throwaway scripts, not committed tests. Everything is a manual re-run today.
 - Nothing has run against the app UI end-to-end; the mobile client was only bundled,
   not driven against this API.
 - `STORAGE_DRIVER=s3` and `SMS_PROVIDER=msg91` are still untested (both 501/unwired).
@@ -278,11 +297,39 @@ Two discovery lenses. TERRA ranks on stated preferences and shared interests; CO
 birth-chart affinity and carries the largest single weight, so switching lens visibly
 moves the number.
 
-`lib/zodiac.ts` is **sun-sign only, and says so**: a real natal chart needs an ephemeris,
-and a documented approximation is better than a dependency implying more precision than
-the inputs justify. Birth time and place are still collected and stored — they are what a
-fuller implementation needs — and drive the `confidence` value the Insight screen shows,
-which is exactly the caveat the design's own birth-step alert makes.
+`lib/zodiac.ts` stays sun-sign only, because that is all a date can honestly give you.
+`lib/chart.ts` does the rest: a truncated Meeus lunar series for the Moon (checked against
+Meeus example 47.a to 0.015°), the standard ascendant formula from local sidereal time, and
+the Lahiri ayanamsa for the Vedic nakshatra and its pada. No ephemeris dependency, and
+nothing is invented — `rising` is **null** without a birth time, `precision` says
+`approximate` when the Moon had to be placed at local noon, and the chips simply do not
+render a placement that could not be computed.
+
+The ascendant moves a whole sign every two hours, so the birth place's UTC offset genuinely
+matters: `Profile.birthTzOffsetMinutes` stores it (the onboarding step sends the device's
+offset), and without one the chart falls back to mean solar time from the longitude.
+
+Cosmic mode also inverts the canvas. `colors.cosmic` in `theme/tokens.js` is the dark
+palette; it is flagged in the file as read off screenshots rather than sampled from Figma
+nodes like everything else. `Screen`, `ModeToggle`, `ProfileChips`, `ZodiacChips` and
+`Wordmark` all take a `tone` prop rather than the app switching to a global dark scheme —
+only the cosmic surfaces go dark.
+
+### Your Daily 10
+
+`GET /discovery/daily` returns a batch that is **chosen once and then held still**: it is
+persisted (`DailyPick`) rather than recomputed, so unlocking slot 7 and reopening the app
+finds the same person there. The day turns over at midnight IST, not UTC — a UTC boundary
+would refresh at 5:30 in the morning for the launch market.
+
+Free accounts see the first three; the rest arrive locked. A locked slot carries **no name
+and no photos** — the server withholds them rather than sending them for the client to
+blur, which would only hide them from the user and not from the network. For the same
+reason the unlock endpoint takes a *position*, not a user id: `GET /profiles/:userId` lets
+you read anyone currently in your deck, so handing the client an id would be the whole
+profile for free. The reveal costs one `PROFILE_REVEAL` unlock, which is the same record
+the rest of the app uses — paying here reveals them everywhere. NÉHO Beyond reveals all
+ten and spends nothing.
 
 ### Karma
 
@@ -375,8 +422,8 @@ Everything below is genuinely absent, not stubbed:
 - **Push notifications** — the in-app feed and socket push are wired; there is no
   APNs/FCM delivery, so a backgrounded app sees nothing until it reopens.
 - **Payments** — see the Subscription section. Tiers grant instantly and charge nothing.
-- **Risk & Resilience map** and the standalone **Top profiles** paywall screen — the
-  underlying facet data exists (`GET /insights/:matchId`); those two presentations do not.
+- **The standalone Top profiles paywall screen** — the facet data exists
+  (`GET /insights/:matchId`); that presentation does not.
 - **Swipe gestures** — the deck is buttons. Note the design is a vertical-scroll
   profile, not a swipeable card stack, so this may no longer be wanted at all.
 - **A true drag gesture for photos.** Reordering works (tap one photo, then another,

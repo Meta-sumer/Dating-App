@@ -119,6 +119,12 @@ export default function BirthScreen() {
       await saveBirthDetails.mutateAsync({
         birthTimeMinutes: timeUnknown ? null : toMinutes(timeDigits),
         birthPlace: birthPlace.trim() || null,
+        // The ascendant moves a whole sign every two hours, so the birth place's
+        // UTC offset genuinely matters. The device's offset is the best guess
+        // available here — right for anyone born in the country they live in,
+        // which is the overwhelming majority — and getTimezoneOffset() is
+        // minutes *behind* UTC, so the sign flips.
+        birthTzOffsetMinutes: -new Date().getTimezoneOffset(),
       });
 
       set('dateOfBirth', iso);

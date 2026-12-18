@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { z } from 'zod';
 
+import { ApiError } from '../lib/errors';
+import { chatMediaUpload, publicUrlFor } from '../lib/upload';
 import { currentUserId, requireAuth } from '../middleware/auth';
 import { validate } from '../middleware/validate';
 import { cursorPageSchema, sendMessageSchema } from '../schemas/interaction.schema';
@@ -29,6 +31,44 @@ matchRouter.get(
 
     const result = await matchService.listMessages(currentUserId(req), matchId, before, limit);
     res.json(result);
+  },
+);
+
+/**
+ * A photo or voice note. Multipart, so it cannot share the JSON route above —
+ * the file lands on disk first and the message is created from where it landed.
+ */
+matchRouter.post(
+  '/:matchId/messages/media',
+  validate({ params: matchIdParam }),
+  chatMediaUpload.single('file'),
+  async (req, res) => {
+    const userId = currentUserId(req);
+    const { matchId } = req.params as { matchId: string };
+
+    if (!req.file) throw ApiError.badRequest('No file was uploaded', 'FILE_MISSING');
+
+    const kind = req.file.mimetype.startsWith('audio/') ? 'AUDIO' : 'IMAGE';
+    const durationRaw = Number((req.body as { durationMs?: string }).durationMs);
+
+    const { message, otherUserId } = await matchService.sendMessage(userId, matchId, '', {
+      kind,
+      mediaUrl: publicUrlFor(req, req.file.filename),
+      mediaDurationMs: Number.isFinite(durationRaw) ? Math.round(durationRaw) : null,
+    });
+
+    emitToMatch(matchId, 'message:new', { matchId, message });
+    emitToUser(otherUserId, 'match:updated', { matchId });
+
+    await notificationService.create({
+      userId: otherUserId,
+      type: 'MESSAGE_NEW',
+      title: 'New message',
+      body: kind === 'AUDIO' ? 'Sent a voice note' : 'Sent a photo',
+      data: { matchId },
+    });
+
+    res.status(201).json({ message: { ...message, isMine: true } });
   },
 );
 

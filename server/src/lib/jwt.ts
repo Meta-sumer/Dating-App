@@ -43,6 +43,42 @@ export function verifyAccessToken(token: string): AccessTokenPayload {
   }
 }
 
+export interface AdminTokenPayload {
+  sub: string;
+  type: 'admin';
+}
+
+/**
+ * Console sessions are a **separate audience**, not an app token with a role
+ * claim. `verifyAccessToken` rejects anything whose type is not `access` and
+ * this rejects anything that is not `admin`, so neither token can be replayed
+ * against the other's routes even though both are signed with the same secret.
+ *
+ * Short-lived on purpose: a console that can ban accounts should be re-entered
+ * rather than kept open, so there is no admin refresh token at all.
+ */
+export function signAdminToken(adminId: string): string {
+  return jwt.sign({ sub: adminId, type: 'admin' } satisfies AdminTokenPayload, env.JWT_ACCESS_SECRET, {
+    expiresIn: '30m',
+  });
+}
+
+export function verifyAdminToken(token: string): AdminTokenPayload {
+  try {
+    const payload = jwt.verify(token, env.JWT_ACCESS_SECRET);
+    if (typeof payload === 'string' || payload.type !== 'admin') {
+      throw ApiError.unauthorized('Invalid admin token', 'ADMIN_TOKEN_INVALID');
+    }
+    return payload as AdminTokenPayload;
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    if (err instanceof jwt.TokenExpiredError) {
+      throw ApiError.unauthorized('Admin session expired', 'ADMIN_SESSION_EXPIRED');
+    }
+    throw ApiError.unauthorized('Invalid admin token', 'ADMIN_TOKEN_INVALID');
+  }
+}
+
 export function verifyRefreshToken(token: string): RefreshTokenPayload {
   try {
     const payload = jwt.verify(token, env.JWT_REFRESH_SECRET);

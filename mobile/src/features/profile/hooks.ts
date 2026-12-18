@@ -1,8 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import * as VideoThumbnails from 'expo-video-thumbnails';
 
 import { api } from '@/lib/api';
 import { queryKeys } from '@/lib/query-client';
 import type {
+  Diet,
   EducationLevel,
   Frequency,
   Gender,
@@ -11,6 +13,11 @@ import type {
   KidsPreference,
   MyProfile,
   Preference,
+  HasChildren,
+  Pets,
+  RelationshipIntent,
+  Religion,
+  Sexuality,
 } from '@/types/api';
 
 export function useMyProfile() {
@@ -20,6 +27,22 @@ export function useMyProfile() {
       const res = await api.get<{ profile: MyProfile | null }>('/profiles/me');
       return res.data.profile;
     },
+  });
+}
+
+/**
+ * Someone else's profile. The server only serves this for people you have
+ * matched with or who are currently in your deck (`GET /profiles/:userId`), so
+ * a 403/404 here is a real answer — not a bug — and must not be retried.
+ */
+export function usePublicProfile(userId: string | undefined) {
+  return useQuery({
+    queryKey: queryKeys.publicProfile(userId ?? ''),
+    queryFn: async () => {
+      const res = await api.get<{ profile: MyProfile | null }>(`/profiles/${userId}`);
+      return res.data.profile;
+    },
+    enabled: Boolean(userId),
   });
 }
 
@@ -102,6 +125,12 @@ export interface LifestyleInput {
   smoking?: Frequency | null;
   workout?: Frequency | null;
   kids?: KidsPreference | null;
+  diet?: Diet | null;
+  relationshipIntent?: RelationshipIntent | null;
+  religion?: Religion | null;
+  sexuality?: Sexuality | null;
+  hasChildren?: HasChildren | null;
+  pets?: Pets | null;
 }
 
 export function useSaveLifestyle() {
@@ -120,6 +149,7 @@ export interface BirthDetailsInput {
   birthPlace?: string | null;
   birthLatitude?: number | null;
   birthLongitude?: number | null;
+  birthTzOffsetMinutes?: number | null;
 }
 
 export function useSaveBirthDetails() {
@@ -211,6 +241,88 @@ export function useUploadPhoto() {
         headers: { 'Content-Type': 'multipart/form-data' },
         timeout: 60_000,
       });
+
+      return res.data.profile;
+    },
+    onSuccess: write,
+  });
+}
+
+/**
+ * Submits a selfie for photo verification. A moderator decides, so this only
+ * moves the profile to PENDING — nothing is verified by sending it.
+ */
+export function useSubmitVerification() {
+  const write = useProfileWriter();
+
+  return useMutation({
+    mutationFn: async (asset: PhotoAsset) => {
+      const form = new FormData();
+      form.append('file', {
+        uri: asset.uri,
+        name: asset.fileName ?? `selfie-${Date.now()}.jpg`,
+        type: asset.mimeType ?? 'image/jpeg',
+      } as unknown as Blob);
+
+      const res = await api.post<{ profile: MyProfile }>('/profiles/me/verification', form, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        timeout: 60_000,
+      });
+
+      return res.data.profile;
+    },
+    onSuccess: write,
+  });
+}
+
+export interface VideoAsset {
+  uri: string;
+  width?: number | null;
+  height?: number | null;
+  durationMs?: number | null;
+  mimeType?: string | null;
+  fileName?: string | null;
+}
+
+/**
+ * Uploads a clip together with a still generated from its first frame.
+ *
+ * Both parts go in one request because the server refuses a video row without a
+ * thumbnail — sending them separately could only produce a media item no tile
+ * can draw.
+ */
+export function useUploadVideo() {
+  const write = useProfileWriter();
+
+  return useMutation({
+    mutationFn: async (asset: VideoAsset) => {
+      const thumb = await VideoThumbnails.getThumbnailAsync(asset.uri, { time: 0 });
+
+      const form = new FormData();
+      form.append('file', {
+        uri: asset.uri,
+        name: asset.fileName ?? `video-${Date.now()}.mp4`,
+        type: asset.mimeType ?? 'video/mp4',
+      } as unknown as Blob);
+      form.append('thumbnail', {
+        uri: thumb.uri,
+        name: `thumb-${Date.now()}.jpg`,
+        type: 'image/jpeg',
+      } as unknown as Blob);
+
+      if (asset.width) form.append('width', String(asset.width));
+      if (asset.height) form.append('height', String(asset.height));
+      if (asset.durationMs) form.append('durationMs', String(Math.round(asset.durationMs)));
+
+      const res = await api.post<{ profile: MyProfile }>(
+        '/profiles/me/photos/upload-video',
+        form,
+        {
+          headers: { 'Content-Type': 'multipart/form-data' },
+          // A clip is far bigger than a still, and this runs on mobile data.
+          timeout: 180_000,
+        },
+      );
 
       return res.data.profile;
     },

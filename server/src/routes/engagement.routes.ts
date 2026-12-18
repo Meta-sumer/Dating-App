@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { z } from 'zod';
 
 import { ApiError } from '../lib/errors';
 import { currentUserId, requireAuth } from '../middleware/auth';
@@ -6,7 +7,10 @@ import { validate } from '../middleware/validate';
 import {
   auditAnswerSchema,
   coupleAcceptSchema,
+  couplePartnerSchema,
   insightQuerySchema,
+  karmaPackSchema,
+  karmaUnlockSchema,
   notificationListSchema,
   subscribeSchema,
 } from '../schemas/engagement.schema';
@@ -17,6 +21,7 @@ import * as coupleService from '../services/couple.service';
 import * as karmaService from '../services/karma.service';
 import { assertMember } from '../services/match.service';
 import * as notificationService from '../services/notification.service';
+import * as pushService from '../services/push.service';
 import * as subscriptionService from '../services/subscription.service';
 
 // --- Starter audit ---------------------------------------------------------
@@ -47,11 +52,51 @@ karmaRouter.use(requireAuth);
 
 karmaRouter.get('/', async (req, res) => {
   const userId = currentUserId(req);
+  // A first visit is also when the welcome bonus lands — it is keyed, so calling
+  // it on every read awards once.
+  await karmaService.awardWelcomeBonus(userId);
+
   const [total, events] = await Promise.all([
     karmaService.balance(userId),
     karmaService.history(userId),
   ]);
-  res.json({ balance: total, events });
+  res.json({
+    balance: total,
+    events,
+    packs: karmaService.PACKS,
+    costs: karmaService.COST,
+  });
+});
+
+/**
+ * Spends Karma to unlock something. Idempotent — unlocking the same subject twice
+ * costs nothing the second time, and the response says whether it charged.
+ */
+karmaRouter.post('/unlock', validate({ body: karmaUnlockSchema }), async (req, res) => {
+  const { kind, subjectId } = req.body as {
+    kind:
+      | 'PROFILE_REVEAL'
+      | 'INSIGHT'
+      | 'FRICTION_REPORT'
+      | 'COMPATIBILITY_REPORT'
+      | 'RECENT_INTEREST';
+    subjectId?: string;
+  };
+
+  // Recent Interest is sold by the window, and only the current one is for sale.
+  const subject =
+    kind === 'RECENT_INTEREST'
+      ? karmaService.recentInterestWindow(new Date())
+      : (subjectId as string);
+
+  const result = await karmaService.spendToUnlock(currentUserId(req), kind, subject);
+  res.json(result);
+});
+
+/** Credits a pack. Takes no payment — see the note in karma.service. */
+karmaRouter.post('/packs', validate({ body: karmaPackSchema }), async (req, res) => {
+  const { packId } = req.body as { packId: string };
+  res.json(await karmaService.creditPack(currentUserId(req), packId));
 });
 
 // --- Couple mode -----------------------------------------------------------
@@ -75,6 +120,15 @@ coupleRouter.post('/accept', validate({ body: coupleAcceptSchema }), async (req,
   res.json({ link });
 });
 
+/** Partner details typed by the initiator, for a partner with no account yet. */
+coupleRouter.put('/partner', validate({ body: couplePartnerSchema }), async (req, res) => {
+  const link = await coupleService.setPartnerDetails(
+    currentUserId(req),
+    req.body as coupleService.PartnerDetailsInput,
+  );
+  res.json({ link });
+});
+
 coupleRouter.delete('/', async (req, res) => {
   await coupleService.end(currentUserId(req));
   res.status(204).send();
@@ -90,12 +144,17 @@ subscriptionRouter.get('/', async (req, res) => {
 });
 
 subscriptionRouter.post('/', validate({ body: subscribeSchema }), async (req, res) => {
-  const { tier, externalRef } = req.body as { tier: 'PLUS' | 'PREMIUM'; externalRef?: string };
-  // No payment is taken here — see subscription.service for what this does and
-  // does not do. When a store is wired, this must validate a receipt instead of
-  // trusting the tier the client asked for.
-  const subscription = await subscriptionService.activate(currentUserId(req), tier, externalRef);
-  res.json({ subscription, entitlements: await subscriptionService.entitlementsFor(currentUserId(req)) });
+  const userId = currentUserId(req);
+  const { planId, externalRef } = req.body as { planId: string; externalRef?: string };
+  // No payment is taken here — see subscription.service. When a store is wired,
+  // this must validate a receipt instead of trusting the plan the client asked for.
+  const subscription = await subscriptionService.activate(userId, planId, externalRef);
+  res.json({ subscription, entitlements: await subscriptionService.entitlementsFor(userId) });
+});
+
+/** "Restore Purchase" — re-reads what the account already holds. */
+subscriptionRouter.post('/restore', async (req, res) => {
+  res.json(await subscriptionService.restore(currentUserId(req)));
 });
 
 subscriptionRouter.delete('/', async (req, res) => {
@@ -116,6 +175,28 @@ notificationRouter.get('/', validate({ query: notificationListSchema }), async (
     notificationService.unreadCount(userId),
   ]);
   res.json({ notifications, unreadCount: unread });
+});
+
+const deviceSchema = z.object({
+  token: z.string().trim().min(1).max(255),
+  platform: z.enum(['IOS', 'ANDROID']),
+});
+
+/** Registers this device for push. Idempotent — the app calls it on every launch. */
+notificationRouter.post('/devices', validate({ body: deviceSchema }), async (req, res) => {
+  const { token, platform } = req.body as z.infer<typeof deviceSchema>;
+  await pushService.registerDevice(currentUserId(req), token, platform);
+  res.status(204).send();
+});
+
+/**
+ * Forgets a device. Called on sign-out so the next person to use the handset
+ * does not receive the previous account's notifications.
+ */
+notificationRouter.delete('/devices', validate({ body: deviceSchema.pick({ token: true }) }), async (req, res) => {
+  const { token } = req.body as { token: string };
+  await pushService.unregisterDevice(token);
+  res.status(204).send();
 });
 
 notificationRouter.post('/read', async (req, res) => {
@@ -155,9 +236,13 @@ insightRouter.get(
     // even whether the match exists.
     const { otherUserId } = await assertMember(userId, matchId);
 
+    // Two ways in, exactly as the design offers them: a plan that unlocks
+    // everything, or Karma spent on this one match.
     const entitlements = await subscriptionService.entitlementsFor(userId);
-    if (!entitlements.canSeeMatchInsight) {
-      throw ApiError.forbidden('Match Insight needs a paid plan', 'INSIGHT_LOCKED');
+    const paidWithKarma = await karmaService.isUnlocked(userId, 'INSIGHT', matchId);
+
+    if (!entitlements.canSeeMatchInsight && !paidWithKarma) {
+      throw ApiError.forbidden('Match Insight is locked', 'INSIGHT_LOCKED');
     }
 
     const resolved: compatibility.Mode =

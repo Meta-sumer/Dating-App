@@ -1,5 +1,7 @@
+import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
 import {
+  BadgeCheck,
   Bell,
   ChevronRight,
   CreditCard,
@@ -8,18 +10,27 @@ import {
   ShieldBan,
   Sparkles,
   Users,
+  Volume2,
 } from 'lucide-react-native';
 import { useState } from 'react';
-import { Pressable, View } from 'react-native';
+import { Alert, Pressable, View } from 'react-native';
 
 import { Button } from '@/components/ui/button';
 import { Screen } from '@/components/ui/screen';
 import { Txt } from '@/components/ui/text';
 import { useAuth } from '@/features/auth/auth-context';
 import { useKarma, useNotifications, useSubscription } from '@/features/engagement/hooks';
-import { useMyProfile, useSetVisibility } from '@/features/profile/hooks';
+import { useMyProfile, useSetVisibility, useSubmitVerification } from '@/features/profile/hooks';
 import { toApiError } from '@/lib/api';
 import { sampled } from '@/theme/tokens';
+
+/** What the settings row reads for each state. */
+const VERIFICATION_LABEL: Record<string, string> = {
+  NONE: 'Not verified',
+  PENDING: 'Under review',
+  APPROVED: 'Verified',
+  REJECTED: 'Try again',
+};
 
 export default function SettingsScreen() {
   const router = useRouter();
@@ -29,8 +40,49 @@ export default function SettingsScreen() {
   const { data: karma } = useKarma();
   const { data: notifications } = useNotifications();
   const setVisibility = useSetVisibility();
+  const submitVerification = useSubmitVerification();
 
   const [error, setError] = useState<string>();
+
+  /**
+   * Verification is a selfie taken now, so this opens the camera rather than the
+   * library — a photo chosen from the gallery proves nothing about who is
+   * holding the phone.
+   */
+  async function verify() {
+    setError(undefined);
+
+    if (profile?.verification === 'PENDING') {
+      Alert.alert('Under review', 'Your selfie is with our team. This usually takes a day.');
+      return;
+    }
+    if (profile?.verification === 'APPROVED') {
+      Alert.alert('Verified', 'Your profile is verified. You can re-submit if your photos change.');
+    }
+
+    const permission = await ImagePicker.requestCameraPermissionsAsync();
+    if (!permission.granted) {
+      Alert.alert('Camera needed', 'Allow camera access to verify your profile.');
+      return;
+    }
+
+    const result = await ImagePicker.launchCameraAsync({ cameraType: ImagePicker.CameraType.front });
+    const asset = result.assets?.[0];
+    if (result.canceled || !asset) return;
+
+    try {
+      await submitVerification.mutateAsync({
+        uri: asset.uri,
+        width: asset.width,
+        height: asset.height,
+        mimeType: asset.mimeType,
+        fileName: asset.fileName,
+      });
+      Alert.alert('Sent', 'Our team will review your selfie shortly.');
+    } catch (err) {
+      setError(toApiError(err).message);
+    }
+  }
 
   return (
     <Screen scroll edges={['top', 'bottom']} contentClassName="gap-6 pt-2">
@@ -43,34 +95,51 @@ export default function SettingsScreen() {
         </Pressable>
       </View>
 
-      <View className="gap-2">
+      <Group title="Account & Safety">
         <Row
-          Icon={CreditCard}
-          label="Plan"
-          value={subscription?.subscription.tier === 'FREE' ? 'Free' : `Ného ${subscription?.subscription.tier === 'PLUS' ? 'Plus' : 'Premium'}`}
-          onPress={() => router.push('/subscription')}
+          Icon={BadgeCheck}
+          label="Photo verification"
+          value={VERIFICATION_LABEL[profile?.verification ?? 'NONE']}
+          onPress={verify}
         />
-        <Row
-          Icon={Sparkles}
-          label="Karma"
-          value={String(karma?.balance ?? 0)}
-          onPress={() => router.push('/karma')}
-        />
+        <Row Icon={ShieldBan} label="Blocked Profiles" onPress={() => router.push('/blocked')} />
+        <Row Icon={Users} label="Couple mode" onPress={() => router.push('/couple')} />
+      </Group>
+
+      <Group title="Preferences">
         <Row
           Icon={Bell}
           label="Notifications"
           value={
             (notifications?.unreadCount ?? 0) > 0 ? `${notifications?.unreadCount} unread` : undefined
           }
-          onPress={() => router.push('/notifications')}
+          onPress={() => router.push('/(tabs)/notifications')}
         />
-        <Row Icon={Users} label="Couple mode" onPress={() => router.push('/couple')} />
+        <Row
+          Icon={Volume2}
+          label="Sound & Vibration"
+          onPress={() => router.push('/notification-settings')}
+        />
         <Row Icon={Heart} label="Discovery filters" onPress={() => router.push('/filter')} />
-        <Row Icon={ShieldBan} label="Blocked profiles" onPress={() => router.push('/blocked')} />
-      </View>
+      </Group>
+
+      <Group title="Karma & Subscription">
+        <Row
+          Icon={CreditCard}
+          label="Plan"
+          value={subscription?.isActive ? (subscription.name ?? 'NÉHO Beyond') : 'Free'}
+          onPress={() => router.push('/subscription')}
+        />
+        <Row
+          Icon={Sparkles}
+          label="Karma history"
+          value={String(karma?.balance ?? 0)}
+          onPress={() => router.push('/karma')}
+        />
+      </Group>
 
       <View className="gap-2">
-        <Txt variant="label">Visibility</Txt>
+        <Txt variant="label">Privacy & Visibility</Txt>
         <Pressable
           accessibilityRole="switch"
           accessibilityState={{ checked: profile?.isVisible ?? true }}
@@ -116,16 +185,27 @@ export default function SettingsScreen() {
       ) : null}
 
       <View className="gap-3 pt-2">
-        <Button title="Sign out" variant="secondary" onPress={() => void signOut()} />
+        <Txt variant="label">Account Actions</Txt>
+        <Button title="Log Out" variant="secondary" onPress={() => void signOut()} />
         {/* Routes to a screen with a typed confirmation rather than deleting from
             a single tap — the action is irreversible from the app's side. */}
         <Button
-          title="Delete account"
+          title="Delete Account"
           variant="ghost"
           onPress={() => router.push('/delete-account')}
         />
       </View>
     </Screen>
+  );
+}
+
+/** A labelled group of rows, as the design stacks them. */
+function Group({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <View className="gap-2">
+      <Txt variant="label">{title}</Txt>
+      {children}
+    </View>
   );
 }
 

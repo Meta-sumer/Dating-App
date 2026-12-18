@@ -5,10 +5,12 @@ import { ChevronRight, ImagePlus, Pencil, Settings, Sparkles, X } from 'lucide-r
 import { useState } from 'react';
 import { Alert, Pressable, Text, View } from 'react-native';
 
+import { ZodiacChips } from '@/components/profile/zodiac-chips';
 import { Button } from '@/components/ui/button';
 import { Screen } from '@/components/ui/screen';
 import { Txt } from '@/components/ui/text';
 import { useAuth } from '@/features/auth/auth-context';
+import { completeness } from '@/features/profile/completeness';
 import { useKarma } from '@/features/engagement/hooks';
 import {
   useDeletePhoto,
@@ -16,34 +18,11 @@ import {
   useReorderPhotos,
   useUploadPhoto,
 } from '@/features/profile/hooks';
-import { toApiError } from '@/lib/api';
+import { resolveMediaUrl, toApiError } from '@/lib/api';
 import { sampled } from '@/theme/tokens';
 import type { MyProfile } from '@/types/api';
 
 const MAX_PHOTOS = 9;
-
-/**
- * The design shows "Complete profile • 68%" (Figma 1052:6845). Nothing in the API
- * returns a completeness score, but every input to one is on the profile, so it is
- * computed here rather than displayed as a fixed number.
- */
-function completeness(profile: MyProfile): number {
-  const checks = [
-    profile.displayName.length > 0,
-    profile.dateOfBirth.length > 0,
-    Boolean(profile.bio),
-    Boolean(profile.jobTitle),
-    Boolean(profile.school),
-    Boolean(profile.heightCm),
-    Boolean(profile.city),
-    profile.photos.length >= 1,
-    profile.photos.length >= 3,
-    profile.interests.length > 0,
-    profile.preference !== null,
-  ];
-
-  return Math.round((checks.filter(Boolean).length / checks.length) * 100);
-}
 
 export default function ProfileScreen() {
   const router = useRouter();
@@ -153,7 +132,7 @@ export default function ProfileScreen() {
           <View className="h-[104px] w-[104px] items-center justify-center rounded-full border border-ink-300 p-1">
             {photos[0] ? (
               <Image
-                source={{ uri: photos[0].url }}
+                source={{ uri: resolveMediaUrl(photos[0].url) }}
                 style={{ width: '100%', height: '100%', borderRadius: 999 }}
                 contentFit="cover"
               />
@@ -172,12 +151,18 @@ export default function ProfileScreen() {
           </Pressable>
         </View>
 
+        {/* The percentage is a button: the design shows the same pill opening a
+            checklist of what is still missing (Figma 1052:6845). */}
         {profile ? (
-          <View className="rounded-full bg-primary-600 px-4 py-2">
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => router.push('/complete-profile')}
+            className="rounded-full bg-primary-600 px-4 py-2 active:opacity-80"
+          >
             <Text className="font-body-medium text-xs text-ink-50">
               Complete profile • {completeness(profile)}%
             </Text>
-          </View>
+          </Pressable>
         ) : null}
 
         <Text className="font-body-semibold text-xl text-ink-900">
@@ -188,6 +173,19 @@ export default function ProfileScreen() {
           <Txt variant="caption" className="text-center text-danger">
             Add at least one photo to appear in discovery
           </Txt>
+        ) : null}
+
+        {/* Your own chart, with the hint — this is the one screen where a
+            missing birth time is something you can actually go and fix. */}
+        {profile ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Edit birth details"
+            onPress={() => router.push('/(onboarding)/birth')}
+            className="w-full items-center"
+          >
+            <ZodiacChips chart={profile.chart} showPrecisionHint />
+          </Pressable>
         ) : null}
       </View>
 
@@ -214,7 +212,7 @@ export default function ProfileScreen() {
               className={`w-[31%] ${isSwapping ? 'opacity-60' : ''}`}
             >
               <Image
-                source={{ uri: photo.url }}
+                source={{ uri: resolveMediaUrl(photo.url) }}
                 style={{ width: '100%', aspectRatio: 3 / 4, borderRadius: 16 }}
                 contentFit="cover"
               />
@@ -273,19 +271,21 @@ export default function ProfileScreen() {
       ) : null}
 
       <Card
-        title="About you"
+        title="What Matters to you"
         body={profile?.bio ?? 'Tell people what matters to you'}
-        onPress={() => router.push('/(onboarding)/lifestyle')}
+        onPress={() => router.push('/(onboarding)/prompts')}
       />
 
       <Card
-        title="Your prompts"
-        body={
-          profile && profile.prompts.length > 0
-            ? profile.prompts.map((x) => x.question).join(' · ')
-            : 'Answer a few prompts so people have something to reply to'
-        }
-        onPress={() => router.push('/(onboarding)/prompts')}
+        title="Lifestyle"
+        body="The way you live, connect and express yourself"
+        onPress={() => router.push('/profile/lifestyle')}
+      />
+
+      <Card
+        title="Vedic Vault"
+        body="Birth details, emotional patterns and deeper insights"
+        onPress={() => router.push('/profile/vedic-vault')}
       />
 
       <Card
@@ -297,6 +297,19 @@ export default function ProfileScreen() {
         }
         onPress={() => router.push('/filter')}
       />
+
+      {/* The design's dark Karma card closes the screen. */}
+      <View className="gap-3 rounded-2xl bg-primary-600 p-5">
+        <Text className="text-center font-body-semibold text-lg text-ink-50">Karma</Text>
+        <Text className="text-center font-sans text-xs text-ink-300">
+          Unlock deeper insights and premium experiences at your own pace.
+        </Text>
+        <Button
+          title="Unlock Features"
+          variant="secondary"
+          onPress={() => router.push('/karma')}
+        />
+      </View>
 
       <Button title="Sign out" variant="secondary" onPress={() => void signOut()} />
     </Screen>

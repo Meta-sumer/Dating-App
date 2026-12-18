@@ -1,6 +1,7 @@
 import { Router } from 'express';
 
 import { prisma } from '../lib/prisma';
+import { adminRouter } from './admin.routes';
 import { authRouter } from './auth.routes';
 import { discoveryRouter } from './discovery.routes';
 import {
@@ -11,6 +12,7 @@ import {
   notificationRouter,
   subscriptionRouter,
 } from './engagement.routes';
+import { callRouter } from './call.routes';
 import { matchRouter } from './match.routes';
 import { profileRouter } from './profile.routes';
 import { safetyRouter } from './safety.routes';
@@ -41,10 +43,14 @@ apiRouter.get('/prompts', async (_req, res) => {
   res.json({ prompts });
 });
 
+// Its own namespace and its own gate — see middleware/admin-auth.ts.
+apiRouter.use('/admin', adminRouter);
+
 apiRouter.use('/auth', authRouter);
 apiRouter.use('/profiles', profileRouter);
 apiRouter.use('/discovery', discoveryRouter);
 apiRouter.use('/matches', matchRouter);
+apiRouter.use('/calls', callRouter);
 apiRouter.use('/safety', safetyRouter);
 
 apiRouter.use('/audit', auditRouter);

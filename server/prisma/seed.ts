@@ -115,14 +115,14 @@ const AUDIT = [
 // Lifestyle and birth details are filled in so COSMIC mode and the fact chips
 // have real data to render.
 const DEMO_USERS = [
-  { name: 'Aarav', gender: 'MALE', year: 1996, lat: 12.9716, lng: 77.5946, pronouns: 'He/him', education: 'UNDERGRADUATE', drinking: 'SOMETIMES', smoking: 'NEVER', workout: 'OFTEN', kids: 'WANT', job: 'Website Designer', height: 187, birthMin: 545 },
-  { name: 'Diya', gender: 'FEMALE', year: 1998, lat: 12.9784, lng: 77.6408, pronouns: 'She/her', education: 'POSTGRADUATE', drinking: 'RARELY', smoking: 'NEVER', workout: 'SOMETIMES', kids: 'UNSURE', job: 'Product Manager', height: 164, birthMin: 780 },
-  { name: 'Kabir', gender: 'MALE', year: 1994, lat: 12.9345, lng: 77.6101, pronouns: 'He/him', education: 'UNDERGRADUATE', drinking: 'OFTEN', smoking: 'SOMETIMES', workout: 'RARELY', kids: 'DONT_WANT', job: 'Sound Engineer', height: 175, birthMin: 200 },
-  { name: 'Meera', gender: 'FEMALE', year: 1999, lat: 13.0206, lng: 77.6479, pronouns: 'She/her', education: 'UNDERGRADUATE', drinking: 'NEVER', smoking: 'NEVER', workout: 'OFTEN', kids: 'WANT', job: 'Physiotherapist', height: 158, birthMin: 1020 },
-  { name: 'Rhea', gender: 'FEMALE', year: 1997, lat: 12.9121, lng: 77.6446, pronouns: 'She/her', education: 'DOCTORATE', drinking: 'SOMETIMES', smoking: 'NEVER', workout: 'SOMETIMES', kids: 'UNSURE', job: 'Research Scientist', height: 170, birthMin: 615 },
-  { name: 'Vivaan', gender: 'MALE', year: 1995, lat: 12.9995, lng: 77.5533, pronouns: 'He/him', education: 'HIGH_SCHOOL', drinking: 'SOMETIMES', smoking: 'RARELY', workout: 'OFTEN', kids: 'HAVE_AND_DONT_WANT', job: 'Chef', height: 181, birthMin: 330 },
-  { name: 'Ananya', gender: 'FEMALE', year: 2000, lat: 12.9592, lng: 77.7, pronouns: 'She/her', education: 'UNDERGRADUATE', drinking: 'RARELY', smoking: 'NEVER', workout: 'SOMETIMES', kids: 'WANT', job: 'Illustrator', height: 161, birthMin: 900 },
-  { name: 'Ishaan', gender: 'NON_BINARY', year: 1997, lat: 12.9852, lng: 77.5855, pronouns: 'They/them', education: 'POSTGRADUATE', drinking: 'NEVER', smoking: 'NEVER', workout: 'RARELY', kids: 'UNSURE', job: 'Copywriter', height: 172, birthMin: 465 },
+  { name: 'Aarav', gender: 'MALE', year: 1996, lat: 12.9716, lng: 77.5946, pronouns: 'He/him', education: 'UNDERGRADUATE', drinking: 'SOMETIMES', smoking: 'NEVER', workout: 'OFTEN', kids: 'WANT', diet: 'OMNIVORE', intent: 'LONG_TERM', job: 'Website Designer', height: 187, birthMin: 545 },
+  { name: 'Diya', gender: 'FEMALE', year: 1998, lat: 12.9784, lng: 77.6408, pronouns: 'She/her', education: 'POSTGRADUATE', drinking: 'RARELY', smoking: 'NEVER', workout: 'SOMETIMES', kids: 'UNSURE', diet: 'VEGETARIAN', intent: 'LONG_TERM', job: 'Product Manager', height: 164, birthMin: 780 },
+  { name: 'Kabir', gender: 'MALE', year: 1994, lat: 12.9345, lng: 77.6101, pronouns: 'He/him', education: 'UNDERGRADUATE', drinking: 'OFTEN', smoking: 'SOMETIMES', workout: 'RARELY', kids: 'DONT_WANT', diet: 'OMNIVORE', intent: 'CASUAL', job: 'Sound Engineer', height: 175, birthMin: 200 },
+  { name: 'Meera', gender: 'FEMALE', year: 1999, lat: 13.0206, lng: 77.6479, pronouns: 'She/her', education: 'UNDERGRADUATE', drinking: 'NEVER', smoking: 'NEVER', workout: 'OFTEN', kids: 'WANT', diet: 'JAIN', intent: 'LONG_TERM', job: 'Physiotherapist', height: 158, birthMin: 1020 },
+  { name: 'Rhea', gender: 'FEMALE', year: 1997, lat: 12.9121, lng: 77.6446, pronouns: 'She/her', education: 'DOCTORATE', drinking: 'SOMETIMES', smoking: 'NEVER', workout: 'SOMETIMES', kids: 'UNSURE', diet: 'VEGAN', intent: 'EXPLORING', job: 'Research Scientist', height: 170, birthMin: 615 },
+  { name: 'Vivaan', gender: 'MALE', year: 1995, lat: 12.9995, lng: 77.5533, pronouns: 'He/him', education: 'HIGH_SCHOOL', drinking: 'SOMETIMES', smoking: 'RARELY', workout: 'OFTEN', kids: 'HAVE_AND_DONT_WANT', diet: 'HALAL', intent: 'CASUAL', job: 'Chef', height: 181, birthMin: 330 },
+  { name: 'Ananya', gender: 'FEMALE', year: 2000, lat: 12.9592, lng: 77.7, pronouns: 'She/her', education: 'UNDERGRADUATE', drinking: 'RARELY', smoking: 'NEVER', workout: 'SOMETIMES', kids: 'WANT', diet: 'EGGETARIAN', intent: 'EXPLORING', job: 'Illustrator', height: 161, birthMin: 900 },
+  { name: 'Ishaan', gender: 'NON_BINARY', year: 1997, lat: 12.9852, lng: 77.5855, pronouns: 'They/them', education: 'POSTGRADUATE', drinking: 'NEVER', smoking: 'NEVER', workout: 'RARELY', kids: 'UNSURE', diet: 'VEGETARIAN', intent: 'LONG_TERM', job: 'Copywriter', height: 172, birthMin: 465 },
 ] as const;
 
 /** Zodiac sign from a birth date. Boundaries are the conventional Western ones. */
@@ -238,8 +238,13 @@ async function main() {
       smoking: demo.smoking,
       workout: demo.workout,
       kids: demo.kids,
+      diet: demo.diet,
+      relationshipIntent: demo.intent,
       birthTimeMinutes: demo.birthMin,
       birthPlace: 'Bengaluru, India',
+      // Every demo profile is born in Bengaluru, so the zone is known — without
+      // it the chart falls back to mean solar time and the ascendant drifts.
+      birthTzOffsetMinutes: 330,
       birthLatitude: 12.9716,
       birthLongitude: 77.5946,
       sunSign: sunSignOf(dateOfBirth),

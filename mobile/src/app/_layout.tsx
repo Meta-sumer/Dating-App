@@ -18,6 +18,9 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { AuthProvider } from '@/features/auth/auth-context';
+import { IncomingCallOverlay } from '@/components/calls/incoming-call';
+import { CallProvider } from '@/features/calls/provider';
+import { usePushRegistration } from '@/features/notifications/use-push-registration';
 import { RealtimeProvider } from '@/features/realtime/provider';
 import { API_BASE_URL } from '@/lib/api';
 import { queryClient } from '@/lib/query-client';
@@ -109,17 +112,44 @@ export default function RootLayout() {
             {/* Inside AuthProvider: the socket only connects once signed in, and
                 its handshake needs the stored access token. */}
             <RealtimeProvider>
-              <StatusBar style="dark" />
-              <Stack screenOptions={{ headerShown: false }}>
-                <Stack.Screen name="index" />
-                <Stack.Screen name="(auth)" />
-                <Stack.Screen name="(onboarding)" />
-                <Stack.Screen name="(tabs)" />
-              </Stack>
+              {/* Inside RealtimeProvider: call state is driven by socket events,
+                  so it needs the connection to already be owned above it. */}
+              <CallProvider>
+                <PushRegistration />
+                <StatusBar style="dark" />
+                <Stack screenOptions={{ headerShown: false }}>
+                  <Stack.Screen name="index" />
+                  <Stack.Screen name="(auth)" />
+                  <Stack.Screen name="(onboarding)" />
+                  <Stack.Screen name="(tabs)" />
+                  {/* The design shows these over the app rather than as pages —
+                      filters in particular sit on the deck you are adjusting, so
+                      pushing it as a full screen loses that context. */}
+                  <Stack.Screen name="complete-profile" options={{ presentation: 'modal' }} />
+                  <Stack.Screen name="filter" options={{ presentation: 'modal' }} />
+                  {/* Full screen and gesture-locked: swiping a live call away
+                      would leave it connected with nothing to hang it up. */}
+                  <Stack.Screen
+                    name="call/[callId]"
+                    options={{ presentation: 'fullScreenModal', gestureEnabled: false }}
+                  />
+                </Stack>
+                {/* Last child so the ring paints over whatever is on screen. */}
+                <IncomingCallOverlay />
+              </CallProvider>
             </RealtimeProvider>
           </AuthProvider>
         </QueryClientProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );
+}
+
+/**
+ * Hooks push registration into the tree without turning RootLayout into a
+ * consumer of AuthProvider — it renders the provider, so it cannot read it.
+ */
+function PushRegistration() {
+  usePushRegistration();
+  return null;
 }

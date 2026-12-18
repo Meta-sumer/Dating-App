@@ -3,7 +3,14 @@ import { Router } from 'express';
 import { currentUserId, requireAuth } from '../middleware/auth';
 import { otpLimiter } from '../middleware/rate-limit';
 import { validate } from '../middleware/validate';
-import { refreshSchema, requestOtpSchema, verifyOtpSchema } from '../schemas/auth.schema';
+import {
+  emailCredentialsSchema,
+  forgotPasswordSchema,
+  refreshSchema,
+  requestOtpSchema,
+  resetPasswordSchema,
+  verifyOtpSchema,
+} from '../schemas/auth.schema';
 import * as authService from '../services/auth.service';
 import { getMyProfile } from '../services/profile.service';
 
@@ -37,6 +44,59 @@ authRouter.post('/otp/verify', validate({ body: verifyOtpSchema }), async (req, 
     needsOnboarding: !profile?.isComplete,
     profile,
   });
+});
+
+/** Shared shape with `/otp/verify` so the client handles one response. */
+async function sessionResponse(userId: string, tokens: authService.TokenPair, isNewUser: boolean) {
+  const profile = await getMyProfile(userId);
+  return { ...tokens, isNewUser, needsOnboarding: !profile?.isComplete, profile };
+}
+
+authRouter.post(
+  '/email/register',
+  otpLimiter,
+  validate({ body: emailCredentialsSchema }),
+  async (req, res) => {
+    const { email, password } = req.body as { email: string; password: string };
+    const { userId, tokens } = await authService.registerWithEmail(
+      email,
+      password,
+      req.headers['user-agent'],
+    );
+    res.status(201).json(await sessionResponse(userId, tokens, true));
+  },
+);
+
+authRouter.post(
+  '/email/login',
+  otpLimiter,
+  validate({ body: emailCredentialsSchema }),
+  async (req, res) => {
+    const { email, password } = req.body as { email: string; password: string };
+    const { userId, tokens } = await authService.loginWithEmail(
+      email,
+      password,
+      req.headers['user-agent'],
+    );
+    res.json(await sessionResponse(userId, tokens, false));
+  },
+);
+
+/** Always 202, known address or not — see the note in `requestPasswordReset`. */
+authRouter.post(
+  '/password/forgot',
+  otpLimiter,
+  validate({ body: forgotPasswordSchema }),
+  async (req, res) => {
+    const { email } = req.body as { email: string };
+    res.status(202).json(await authService.requestPasswordReset(email));
+  },
+);
+
+authRouter.post('/password/reset', validate({ body: resetPasswordSchema }), async (req, res) => {
+  const { token, password } = req.body as { token: string; password: string };
+  await authService.resetPassword(token, password);
+  res.status(204).send();
 });
 
 authRouter.post('/refresh', validate({ body: refreshSchema }), async (req, res) => {

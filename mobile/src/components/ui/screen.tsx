@@ -8,6 +8,12 @@ export interface ScreenProps {
   className?: string;
   contentClassName?: string;
   edges?: readonly Edge[];
+  /**
+   * COSMIC discovery inverts the canvas. It is a prop rather than a global
+   * colour scheme because only the cosmic surfaces go dark — the rest of the
+   * app stays on the off-white canvas even while cosmic mode is selected.
+   */
+  tone?: 'light' | 'cosmic';
 }
 
 export function Screen({
@@ -16,6 +22,7 @@ export function Screen({
   className,
   contentClassName,
   edges = ['top', 'bottom'],
+  tone = 'light',
 }: ScreenProps) {
   const body = scroll ? (
     <ScrollView
@@ -32,7 +39,10 @@ export function Screen({
   return (
     // NÉHO's canvas is #FDFDFD (ink-50), not pure white — the difference is what
     // makes the white cards and pills read as raised against it.
-    <SafeAreaView edges={edges} className={`flex-1 bg-ink-50 ${className ?? ''}`}>
+    <SafeAreaView
+      edges={edges}
+      className={`flex-1 ${tone === 'cosmic' ? 'bg-cosmic-canvas' : 'bg-ink-50'} ${className ?? ''}`}
+    >
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         // Android already resizes the window; adding padding double-counts it.

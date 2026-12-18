@@ -1,12 +1,21 @@
+import bcrypt from 'bcryptjs';
+
 import { ApiError } from '../lib/errors';
-import { hashOtp, randomOtp, sha256, verifyOtp } from '../lib/hash';
+import { hashOtp, randomOtp, randomToken, sha256, verifyOtp } from '../lib/hash';
 import { signAccessToken, signRefreshToken, verifyRefreshToken } from '../lib/jwt';
 import { prisma } from '../lib/prisma';
 import { env } from '../env';
+import { mailProvider } from './mail.service';
 import { smsProvider } from './sms.service';
 
 const OTP_TTL_MS = 5 * 60_000;
 const MAX_OTP_ATTEMPTS = 5;
+
+/** Reset links are short-lived — long enough to reach an inbox, not a day. */
+const RESET_TTL_MS = 30 * 60_000;
+const PASSWORD_COST = 12;
+
+const normaliseEmail = (email: string) => email.trim().toLowerCase();
 
 export interface TokenPair {
   accessToken: string;
@@ -82,6 +91,110 @@ export async function verifyOtpAndLogin(
       });
 
   return { tokens: await issueTokens(user.id, userAgent), isNewUser, userId: user.id };
+}
+
+// --- Email + password ------------------------------------------------------
+
+export async function registerWithEmail(email: string, password: string, userAgent?: string) {
+  const normalised = normaliseEmail(email);
+
+  const existing = await prisma.user.findUnique({
+    where: { email: normalised },
+    select: { id: true, passwordHash: true, deletedAt: true },
+  });
+
+  if (existing && existing.deletedAt === null) {
+    // Says an account exists, which this endpoint cannot avoid revealing — the
+    // address either becomes yours or it does not. `login` stays vague instead.
+    throw ApiError.conflict('An account already uses that email', 'EMAIL_TAKEN');
+  }
+
+  const passwordHash = await bcrypt.hash(password, PASSWORD_COST);
+
+  const user = existing
+    ? await prisma.user.update({
+        where: { id: existing.id },
+        data: { passwordHash, deletedAt: null },
+        select: { id: true },
+      })
+    : await prisma.user.create({
+        data: { email: normalised, passwordHash },
+        select: { id: true },
+      });
+
+  return { userId: user.id, tokens: await issueTokens(user.id, userAgent) };
+}
+
+export async function loginWithEmail(email: string, password: string, userAgent?: string) {
+  const user = await prisma.user.findUnique({
+    where: { email: normaliseEmail(email) },
+    select: { id: true, passwordHash: true, deletedAt: true },
+  });
+
+  // One error for "no such address", "no password set" and "wrong password".
+  // Distinguishing them tells an attacker which addresses are registered.
+  const ok = user?.passwordHash ? await bcrypt.compare(password, user.passwordHash) : false;
+  if (!user || !ok || user.deletedAt !== null) {
+    throw ApiError.unauthorized('Those details did not match', 'CREDENTIALS_INVALID');
+  }
+
+  return { userId: user.id, tokens: await issueTokens(user.id, userAgent) };
+}
+
+/**
+ * Starts a reset. Always resolves, whether or not the address is known — a
+ * different answer for an unknown email turns this into a way to enumerate
+ * accounts. The caller shows "check your inbox" either way.
+ */
+export async function requestPasswordReset(email: string): Promise<{ devLink?: string }> {
+  const user = await prisma.user.findUnique({
+    where: { email: normaliseEmail(email) },
+    select: { id: true, deletedAt: true },
+  });
+
+  if (!user || user.deletedAt !== null) return {};
+
+  // Any earlier link stops working the moment a new one is asked for.
+  await prisma.passwordResetToken.updateMany({
+    where: { userId: user.id, usedAt: null },
+    data: { usedAt: new Date() },
+  });
+
+  const token = randomToken(32);
+  await prisma.passwordResetToken.create({
+    data: {
+      userId: user.id,
+      tokenHash: sha256(token),
+      expiresAt: new Date(Date.now() + RESET_TTL_MS),
+    },
+  });
+
+  const link = `${env.APP_URL}/reset-password?token=${token}`;
+  await mailProvider.sendPasswordReset(normaliseEmail(email), link);
+
+  // Mirrors `devCode` on the OTP route so the flow is testable without a gateway.
+  return env.MAIL_PROVIDER === 'console' ? { devLink: link } : {};
+}
+
+export async function resetPassword(token: string, password: string): Promise<void> {
+  const row = await prisma.passwordResetToken.findUnique({
+    where: { tokenHash: sha256(token) },
+    select: { id: true, userId: true, expiresAt: true, usedAt: true },
+  });
+
+  if (!row || row.usedAt !== null || row.expiresAt < new Date()) {
+    throw ApiError.badRequest('That reset link is no longer valid', 'RESET_TOKEN_INVALID');
+  }
+
+  const passwordHash = await bcrypt.hash(password, PASSWORD_COST);
+
+  await prisma.$transaction([
+    prisma.passwordResetToken.update({ where: { id: row.id }, data: { usedAt: new Date() } }),
+    prisma.user.update({ where: { id: row.userId }, data: { passwordHash } }),
+    // Whoever asked for this may be locking an intruder out, so every existing
+    // session dies with the old password.
+    prisma.refreshToken.deleteMany({ where: { userId: row.userId } }),
+  ]);
 }
 
 export async function issueTokens(userId: string, userAgent?: string): Promise<TokenPair> {

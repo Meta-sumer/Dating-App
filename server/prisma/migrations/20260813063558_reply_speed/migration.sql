@@ -1,0 +1,3 @@
+-- AlterTable
+ALTER TABLE "Profile" ADD COLUMN     "fastReplyCount" INTEGER NOT NULL DEFAULT 0,
+ADD COLUMN     "replyCount" INTEGER NOT NULL DEFAULT 0;

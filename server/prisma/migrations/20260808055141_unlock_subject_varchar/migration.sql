@@ -1,0 +1,2 @@
+-- AlterTable
+ALTER TABLE "Unlock" ALTER COLUMN "subjectId" SET DATA TYPE VARCHAR(64);

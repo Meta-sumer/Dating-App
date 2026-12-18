@@ -1,0 +1,5 @@
+-- AlterEnum
+ALTER TYPE "KarmaReason" ADD VALUE 'RECENT_INTEREST_UNLOCK';
+
+-- AlterEnum
+ALTER TYPE "UnlockKind" ADD VALUE 'RECENT_INTEREST';

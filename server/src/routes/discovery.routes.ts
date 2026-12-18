@@ -3,8 +3,13 @@ import { Router } from 'express';
 import { currentUserId, requireAuth } from '../middleware/auth';
 import { swipeLimiter } from '../middleware/rate-limit';
 import { validate } from '../middleware/validate';
-import { discoveryQuerySchema, swipeSchema } from '../schemas/interaction.schema';
+import {
+  dailyPositionParamSchema,
+  discoveryQuerySchema,
+  swipeSchema,
+} from '../schemas/interaction.schema';
 import { emitToUser } from '../realtime/bus';
+import * as dailyService from '../services/daily.service';
 import * as discoveryService from '../services/discovery.service';
 import * as karmaService from '../services/karma.service';
 import * as notificationService from '../services/notification.service';
@@ -23,10 +28,37 @@ discoveryRouter.get('/deck', validate({ query: discoveryQuerySchema }), async (r
   const cards = await discoveryService.getDeck(userId, limit);
   await discoveryService.touchLastActive(userId);
   // Keyed to the UTC day, so calling it on every deck load awards at most once.
-  await karmaService.awardDailyActive(userId);
+  await karmaService.awardDailyReward(userId);
 
   res.json({ cards });
 });
+
+/** "Your Daily 10" — the curated batch, with the locked slots left locked. */
+discoveryRouter.get('/daily', async (req, res) => {
+  const userId = currentUserId(req);
+  const batch = await dailyService.today(userId);
+  await discoveryService.touchLastActive(userId);
+  await karmaService.awardDailyReward(userId);
+
+  res.json(batch);
+});
+
+/**
+ * Spends Karma to reveal one slot of today's batch.
+ *
+ * Addressed by *position*, not by user id, because the client is not told who
+ * is behind a locked slot — and it must not be: `GET /profiles/:userId` lets you
+ * read anyone currently in your deck, so an id here would be the whole profile
+ * for free.
+ */
+discoveryRouter.post(
+  '/daily/:position/unlock',
+  validate({ params: dailyPositionParamSchema }),
+  async (req, res) => {
+    const { position } = req.params as unknown as { position: number };
+    res.json(await dailyService.unlockPick(currentUserId(req), position));
+  },
+);
 
 discoveryRouter.post(
   '/swipe',
@@ -94,8 +126,41 @@ function startOfUtcDay(): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
 }
 
+/**
+ * Recent Interest.
+ *
+ * Two ways to see who liked you, exactly as the design offers them: a plan that
+ * reveals everyone, or Karma that buys one 12-hour window. Anything not covered
+ * comes back stripped of identity — see `listLikesReceived`.
+ */
 discoveryRouter.get('/likes', validate({ query: discoveryQuerySchema }), async (req, res) => {
+  const userId = currentUserId(req);
   const { limit } = req.query as unknown as { limit: number };
-  const likes = await swipeService.listLikesReceived(currentUserId(req), limit);
-  res.json({ likes });
+
+  const entitlements = await subscriptionService.entitlementsFor(userId);
+
+  let reveal: (likedAt: Date) => boolean;
+
+  if (entitlements.canSeeWhoLikedYou) {
+    reveal = () => true;
+  } else {
+    // Only the current window is purchasable, so that is the only one worth
+    // checking — an older window's likes stay locked even if it was once bought.
+    const window = karmaService.recentInterestWindow(new Date());
+    const unlocked = await karmaService.isUnlocked(userId, 'RECENT_INTEREST', window);
+    const from = karmaService.recentInterestWindowStart(new Date());
+    reveal = unlocked ? (likedAt) => likedAt >= from : () => false;
+  }
+
+  const likes = await swipeService.listLikesReceived(userId, limit, reveal);
+
+  res.json({
+    likes,
+    window: {
+      id: karmaService.recentInterestWindow(new Date()),
+      hours: karmaService.RECENT_INTEREST_WINDOW_HOURS,
+      cost: karmaService.COST.RECENT_INTEREST,
+      unlockedByPlan: entitlements.canSeeWhoLikedYou,
+    },
+  });
 });

@@ -1,9 +1,10 @@
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import { MapPin, Orbit, Sparkles } from 'lucide-react-native';
+import { BadgeCheck, MapPin, Orbit, Sparkles } from 'lucide-react-native';
 import { Text, View } from 'react-native';
 
 import { Txt } from '@/components/ui/text';
+import { resolveMediaUrl } from '@/lib/api';
 import { sampled } from '@/theme/tokens';
 import type { DiscoveryMode } from '@/types/api';
 
@@ -15,6 +16,10 @@ export interface HeroCardProps {
   /** Rendered under the name — the design's one-line "vibe" strapline. */
   strapline?: string | null;
   likedYou?: boolean;
+  /** Earned from real reply latency, not a placeholder. */
+  repliesFast?: boolean;
+  /** A moderator has confirmed the photos are of this person. */
+  isVerified?: boolean;
   /** 0..100 from the compatibility service; null when there is nothing to score. */
   matchScore?: number | null;
   mode?: DiscoveryMode;
@@ -27,7 +32,8 @@ export interface HeroCardProps {
  * The pill shows the real compatibility score when the server could compute one,
  * and falls back to distance when it could not — a thin profile should say
  * something true rather than an invented percentage. The design's "Replies fast"
- * badge has no backing signal, so the slot shows "Liked you", which does.
+ * badge is real now — it comes from measured reply latency — and "Liked you"
+ * takes the slot when both apply, being the more specific of the two.
  */
 export function HeroCard({
   photoUrl,
@@ -36,6 +42,8 @@ export function HeroCard({
   distanceKm,
   strapline,
   likedYou = false,
+  repliesFast = false,
+  isVerified = false,
   matchScore = null,
   mode = 'TERRA',
 }: HeroCardProps) {
@@ -43,7 +51,7 @@ export function HeroCard({
     <View className="h-[512px] w-full overflow-hidden rounded-[24px] bg-ink-200">
       {photoUrl ? (
         <Image
-          source={{ uri: photoUrl }}
+          source={{ uri: resolveMediaUrl(photoUrl) }}
           style={{ width: '100%', height: '100%' }}
           contentFit="cover"
           transition={200}
@@ -82,14 +90,23 @@ export function HeroCard({
 
       <View className="absolute bottom-5 left-4 right-4 gap-1">
         <View className="flex-row items-center justify-between">
-          <Text className="font-body-medium text-2xl text-ink-50">
-            {displayName}, {age}
-          </Text>
+          <View className="flex-1 flex-row items-center gap-1.5">
+            <Text numberOfLines={1} className="font-body-medium text-2xl text-ink-50">
+              {displayName}, {age}
+            </Text>
+            {isVerified ? (
+              <BadgeCheck size={20} color={sampled.canvas} accessibilityLabel="Verified profile" />
+            ) : null}
+          </View>
 
-          {likedYou ? (
+          {/* "Liked you" wins the slot when both apply: it is about this pair,
+              while "Replies fast" is a general trait and keeps until next time. */}
+          {likedYou || repliesFast ? (
             <View className="flex-row items-center justify-center gap-1 rounded-[20px] bg-ink-300/10 p-2">
               <View className="h-1 w-1 rounded-full bg-ink-50" />
-              <Text className="font-sans text-2xs text-ink-50">Liked you</Text>
+              <Text className="font-sans text-2xs text-ink-50">
+                {likedYou ? 'Liked you' : 'Replies fast'}
+              </Text>
             </View>
           ) : null}
         </View>

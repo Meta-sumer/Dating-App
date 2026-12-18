@@ -4,6 +4,8 @@ export declare const colors: {
   primary: Ramp<50 | 100 | 200 | 300 | 400 | 500 | 600 | 700 | 800 | 900>;
   accent: Ramp<100 | 300 | 500 | 700>;
   ink: Ramp<50 | 100 | 200 | 300 | 400 | 500 | 600 | 700 | 800 | 900 | 950>;
+  /** Cosmic mode's inverted canvas. Keys, not steps — see tokens.js. */
+  cosmic: Ramp<'canvas' | 'surface' | 'raised' | 'border' | 'textPrimary' | 'textMuted'>;
   success: string;
   warning: string;
   danger: string;

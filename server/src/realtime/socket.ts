@@ -6,7 +6,9 @@ import { env } from '../env';
 import { verifyAccessToken } from '../lib/jwt';
 import { logger } from '../lib/logger';
 import * as matchService from '../services/match.service';
-import { matchRoom, setIo, userRoom } from './bus';
+import { matchPartnerIds } from '../services/match.service';
+import { emitToUser, matchRoom, setIo, userRoom } from './bus';
+import { addConnection, removeConnection } from './presence';
 
 interface SocketData {
   userId: string;
@@ -77,11 +79,31 @@ export function createSocketServer(httpServer: HttpServer): Server {
       socket.to(matchRoom(matchId)).emit('typing', { matchId, userId, isTyping });
     });
 
+    // Presence is announced only to people who can already see this user in
+    // their chat list. Broadcasting it wider would tell strangers when someone
+    // is at their phone.
+    if (addConnection(userId).becameOnline) void announcePresence(userId, true);
+
     socket.on('disconnect', (reason) => {
       logger.debug({ userId, reason }, 'socket disconnected');
+      if (removeConnection(userId).becameOffline) void announcePresence(userId, false);
     });
   });
 
   setIo(io);
   return io;
+}
+
+/** Tells this user's matches that they came online or went offline. */
+async function announcePresence(userId: string, online: boolean): Promise<void> {
+  try {
+    const partners = await matchPartnerIds(userId);
+    for (const partnerId of partners) {
+      emitToUser(partnerId, 'presence:changed', { userId, online });
+    }
+  } catch (err) {
+    // Presence is decoration. Failing to announce it must never take a socket
+    // connection down with it.
+    logger.debug({ err, userId }, 'presence announce failed');
+  }
 }

@@ -7,6 +7,8 @@ import { TOTAL_STEPS } from '@/features/onboarding/draft';
 
 export interface OnboardingStepProps {
   step: number;
+  /** Defaults to the dating flow's length; the couple flow is shorter. */
+  totalSteps?: number;
   title: string;
   subtitle?: string;
   children: React.ReactNode;
@@ -28,6 +30,7 @@ export interface OnboardingStepProps {
  */
 export function OnboardingStep({
   step,
+  totalSteps = TOTAL_STEPS,
   title,
   subtitle,
   children,
@@ -47,7 +50,7 @@ export function OnboardingStep({
       >
         <View className="w-full items-center gap-5">
           <Txt variant="caption" className="text-center text-primary-600">
-            Step {step} of {TOTAL_STEPS}
+            Step {step} of {totalSteps}
           </Txt>
 
           <View className="items-center gap-3">

@@ -60,6 +60,23 @@ const colors = {
     700: '#6D28D9',
   },
 
+  /**
+   * !! READ OFF SCREENSHOTS, NOT THE FIGMA FILE !!
+   * Cosmic mode inverts the canvas. These are matched to the dark cosmic frames
+   * shared as images, not sampled from Figma nodes like the values above — the
+   * MCP budget ran out before those frames could be pulled. The *structure* is
+   * the same monochrome system: one canvas, one raised surface, one border, two
+   * text greys. Replace the hexes, keep the keys.
+   */
+  cosmic: {
+    canvas: '#0B0B12',
+    surface: '#16161F',
+    raised: '#20202C',
+    border: '#2E2E3C',
+    textPrimary: '#F5F5F7',
+    textMuted: '#9A9AA8',
+  },
+
   /** Neutrals. 50/300/500/900 are sampled; the rest interpolate between them. */
   ink: {
     50: sampled.canvas, // #FDFDFD — screen background

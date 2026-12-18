@@ -1,25 +1,100 @@
-import { createHash } from 'node:crypto';
-
 import { prisma } from '../lib/prisma';
-import { cosmicConfidence, elementOf, signAffinity, sunSignOf, type Sign } from '../lib/zodiac';
+import { cosmicConfidence, signAffinity, sunSignOf, type Sign } from '../lib/zodiac';
+import {
+  FACET_WEIGHT,
+  buildFacets,
+  buildResilience,
+  type BlueprintFacet,
+  type FacetInputs,
+  type Resilience,
+} from './facets';
 
 export type Mode = 'TERRA' | 'COSMIC';
 
-export interface Facet {
-  key: string;
-  label: string;
-  /** 0..100 for this facet alone. */
-  score: number;
-  /** Share of the overall score this facet contributed, 0..1. */
-  weight: number;
-  detail: string;
+/**
+ * A short phrase for the dimension this pair scores highest on — the design's
+ * tile straplines ("Emotionally grounded", "High chemistry match").
+ *
+ * Derived from the facets rather than written per person: the phrase names what
+ * the pair actually has in common, so a card cannot claim a quality the score
+ * does not support. Null when nothing could be computed.
+ */
+/**
+ * Keyed on **sub**-facets, not facets, because only sub-facets correspond to
+ * something actually measured.
+ *
+ * A facet is a mean over whichever sub-facets could be computed, so naming the
+ * facet would claim more than the data supports: two people with no lifestyle
+ * answers who happen to live on the same street score 100 on Physical
+ * Chemistry, and a card reading "Similar lifestyle" there is simply false. The
+ * sub-facet that carried the score is the honest thing to name.
+ */
+const STRAPLINE: Record<string, string> = {
+  intellectual_affinity: 'Thinks like you',
+  ego_dynamics: 'Easy together',
+  shared_vulnerability: 'Emotionally open',
+  reactive_harmony: 'Handles conflict well',
+  shared_rhythm: 'Similar lifestyle',
+  everyday_closeness: 'Lives nearby',
+  shared_trajectory: 'Wants the same things',
+  mutual_prosperity: 'Growing the same way',
+  cosmic: 'Cosmic alignment',
+};
+
+/** Below this it is not a strength, and calling it one would be a small lie. */
+const STRAPLINE_FLOOR = 60;
+
+/**
+ * How many distinct things must actually have been measured before a headline
+ * percentage is published.
+ *
+ * A facet is a mean over whichever sub-facets could be computed, so a pair with
+ * one measured signal scores on that signal alone: two people who share nothing
+ * but a postcode came out at "100% Match". A percentage claims a precision the
+ * inputs do not have, so below this floor the score is withheld rather than
+ * invented — the card falls back to distance, which is true.
+ *
+ * The facets themselves are still returned: the Blueprint screen shows what was
+ * measured and is honest at any depth. It is the single number that overclaims.
+ */
+const MIN_MEASURED_SIGNALS = 3;
+
+/** Distinct measured inputs behind a score. A facet with no sub-facets is one. */
+export function measuredSignals(facets: BlueprintFacet[]): number {
+  return facets.reduce((n, f) => n + Math.max(1, f.subFacets.length), 0);
+}
+
+/**
+ * The phrase for the strongest thing this pair has going, or null when nothing
+ * clears the floor.
+ */
+export function straplineFor(facets: BlueprintFacet[]): string | null {
+  // Flattened so a strong sub-facet inside a middling facet can still win — the
+  // tile has one line, and it should spend it on the best true thing.
+  const candidates = facets.flatMap((f) =>
+    f.subFacets.length > 0 ? f.subFacets : [{ key: f.key, score: f.score }],
+  );
+
+  let best: { key: string; score: number } | null = null;
+  for (const c of candidates) {
+    if (c.score < STRAPLINE_FLOOR) continue;
+    if (!STRAPLINE[c.key]) continue;
+    // Ties resolve to the first, which keeps the phrase stable across requests.
+    if (best === null || c.score > best.score) best = c;
+  }
+
+  return best === null ? null : STRAPLINE[best.key] ?? null;
 }
 
 export interface CompatibilityResult {
   /** 0..100, or null when there was nothing comparable to score on. */
   score: number | null;
   mode: Mode;
-  facets: Facet[];
+  /** The strongest dimension, phrased for a tile. Null when nothing scored. */
+  strapline: string | null;
+  facets: BlueprintFacet[];
+  /** Null when no dimension could be computed. */
+  resilience: Resilience | null;
   /** Lower when the inputs are thin — no audit answers, no birth time. */
   confidence: number;
 }
@@ -75,143 +150,104 @@ const clamp01 = (n: number) => Math.max(0, Math.min(1, n));
 const pct = (n: number) => Math.round(clamp01(n) * 100);
 
 /**
- * Deterministic 0..100 compatibility. Facets that cannot be computed (because one
- * side has not answered) are dropped and the remaining weights are renormalised,
- * so a sparse profile scores on what it does have rather than being penalised
- * into the floor.
+ * Deterministic 0..100 compatibility, shaped as the design's Cosmic Blueprint:
+ * four named facets with sub-facets, plus a Risk & Resilience breakdown.
+ *
+ * Facets that cannot be computed (because one side has not answered) are dropped
+ * and the remaining weights renormalised, so a sparse profile scores on what it
+ * does have rather than being pushed to the floor.
  */
 export function score(viewer: ScoringProfile, target: ScoringProfile, mode: Mode): CompatibilityResult {
-  const parts: { facet: Omit<Facet, 'weight'>; weight: number }[] = [];
+  const sharedInterests = viewer.interestSlugs.filter((s) => target.interestSlugs.includes(s)).length;
+  const unionInterests = new Set([...viewer.interestSlugs, ...target.interestSlugs]).size;
 
-  // --- shared interests -----------------------------------------------------
-  const shared = viewer.interestSlugs.filter((s) => target.interestSlugs.includes(s));
-  const union = new Set([...viewer.interestSlugs, ...target.interestSlugs]);
-  if (union.size > 0) {
-    const jaccard = shared.length / union.size;
-    parts.push({
-      // Jaccard alone is harsh for people with many interests, so it is eased
-      // toward the middle rather than used raw.
-      facet: {
-        key: 'interests',
-        label: 'Shared interests',
-        score: pct(Math.sqrt(jaccard)),
-        detail:
-          shared.length > 0
-            ? `${shared.length} in common`
-            : 'Nothing in common yet',
-      },
-      weight: 0.25,
-    });
-  }
-
-  // --- audit traits ---------------------------------------------------------
-  const traitKeys = Object.keys(viewer.traits).filter((k) => k in target.traits);
-  if (traitKeys.length > 0) {
-    // Weights run -2..2, so the widest possible gap on one trait is 4.
-    const similarities = traitKeys.map(
-      (k) => 1 - Math.abs((viewer.traits[k] ?? 0) - (target.traits[k] ?? 0)) / 4,
-    );
-    const mean = similarities.reduce((a, b) => a + b, 0) / similarities.length;
-    parts.push({
-      facet: {
-        key: 'values',
-        label: 'Values & temperament',
-        score: pct(mean),
-        detail: `${traitKeys.length} audit traits compared`,
-      },
-      weight: 0.3,
-    });
-  }
-
-  // --- lifestyle ------------------------------------------------------------
-  const lifestyle = [
+  const lifestyleAffinity = meanOrNull([
     frequencyAffinity(viewer.drinking, target.drinking),
     frequencyAffinity(viewer.smoking, target.smoking),
     frequencyAffinity(viewer.workout, target.workout),
-    kidsAffinity(viewer.kids, target.kids),
-  ].filter((v): v is number => v !== null);
+  ]);
 
-  if (lifestyle.length > 0) {
-    const mean = lifestyle.reduce((a, b) => a + b, 0) / lifestyle.length;
-    parts.push({
-      facet: {
-        key: 'lifestyle',
-        label: 'Lifestyle',
-        score: pct(mean),
-        detail: `${lifestyle.length} of 4 habits compared`,
-      },
-      weight: 0.2,
-    });
-  }
-
-  // --- proximity ------------------------------------------------------------
-  if (
+  const proximity =
     viewer.latitude !== null &&
     viewer.longitude !== null &&
     target.latitude !== null &&
     target.longitude !== null
-  ) {
-    const km = haversineKm(viewer.latitude, viewer.longitude, target.latitude, target.longitude);
-    // Full marks inside 5km, tapering to zero at 100km.
-    const proximity = clamp01(1 - Math.max(0, km - 5) / 95);
-    parts.push({
-      facet: {
-        key: 'proximity',
-        label: 'Proximity',
-        score: pct(proximity),
-        detail: km < 1 ? 'Less than a km apart' : `${Math.round(km)} km apart`,
-      },
-      weight: 0.15,
-    });
-  }
+      ? clamp01(
+          1 -
+            Math.max(
+              0,
+              haversineKm(viewer.latitude, viewer.longitude, target.latitude, target.longitude) - 5,
+            ) /
+              95,
+        )
+      : null;
 
-  // --- cosmic ---------------------------------------------------------------
   let confidence = 0.75;
+  let cosmicAffinity: number | null = null;
 
   if (mode === 'COSMIC') {
     const viewerSign = (viewer.sunSign as Sign | null) ?? sunSignOf(viewer.dateOfBirth);
     const targetSign = (target.sunSign as Sign | null) ?? sunSignOf(target.dateOfBirth);
-    const affinity = signAffinity(viewerSign, targetSign);
-
-    const sameElement = elementOf(viewerSign) === elementOf(targetSign);
-    parts.push({
-      facet: {
-        key: 'cosmic',
-        label: 'Cosmic affinity',
-        score: pct(affinity),
-        detail: sameElement
-          ? `${viewerSign} and ${targetSign} share the ${elementOf(viewerSign)} element`
-          : `${viewerSign} and ${targetSign}`,
-      },
-      // The lens the user chose should visibly move the number, so cosmic carries
-      // the single largest weight when it is switched on.
-      weight: 0.35,
-    });
-
+    cosmicAffinity = signAffinity(viewerSign, targetSign);
     confidence = Math.min(cosmicConfidence(viewer), cosmicConfidence(target));
   }
 
-  // Nothing comparable — neither side has shared interests, audit answers,
-  // lifestyle or a location. Returning 0 would render as a confident "0% Match",
-  // which reads as "you are incompatible" rather than "we don't know yet", so the
-  // caller is told there is no score and falls back to showing distance.
-  if (parts.length === 0) {
-    return { score: null, mode, facets: [], confidence: 0 };
+  const inputs: FacetInputs = {
+    viewerTraits: viewer.traits,
+    targetTraits: target.traits,
+    sharedInterests,
+    unionInterests,
+    sameEducation:
+      viewer.educationLevel === null || target.educationLevel === null
+        ? null
+        : viewer.educationLevel === target.educationLevel,
+    lifestyleAffinity,
+    kidsAffinity: kidsAffinity(viewer.kids, target.kids),
+    proximity,
+    cosmicAffinity,
+  };
+
+  const built = buildFacets(inputs);
+
+  if (built.length === 0) {
+    return { score: null, mode, strapline: null, facets: [], resilience: null, confidence: 0 };
   }
 
-  const totalWeight = parts.reduce((sum, p) => sum + p.weight, 0);
-  const weighted = parts.reduce((sum, p) => sum + p.facet.score * p.weight, 0) / totalWeight;
-
-  const facets: Facet[] = parts.map((p) => ({
-    ...p.facet,
-    weight: Number((p.weight / totalWeight).toFixed(3)),
+  const totalWeight = built.reduce((sum, f) => sum + (FACET_WEIGHT[f.key] ?? 0.2), 0);
+  const facets: BlueprintFacet[] = built.map((f) => ({
+    ...f,
+    weight: Number(((FACET_WEIGHT[f.key] ?? 0.2) / totalWeight).toFixed(3)),
   }));
 
-  // Thin inputs should not present as a confident number.
-  if (traitKeys.length === 0) confidence = Math.min(confidence, 0.5);
+  const weighted = facets.reduce((sum, f) => sum + f.score * f.weight, 0);
 
-  return { score: Math.round(weighted), mode, facets, confidence: Number(confidence.toFixed(2)) };
+  // No audit answers means the temperament half of every facet is missing, so the
+  // number should not present as confident.
+  if (Object.keys(viewer.traits).length === 0 || Object.keys(target.traits).length === 0) {
+    confidence = Math.min(confidence, 0.5);
+  }
+
+  // Thin inputs keep their facets and their strapline — both name only what was
+  // measured — but lose the headline number. See MIN_MEASURED_SIGNALS.
+  const signals = measuredSignals(facets);
+
+  return {
+    score: signals < MIN_MEASURED_SIGNALS ? null : Math.round(weighted),
+    mode,
+    strapline: straplineFor(facets),
+    facets,
+    resilience: buildResilience(inputs),
+    confidence: Number(confidence.toFixed(2)),
+  };
 }
+
+/** Mean of the values that exist, or null when none do. */
+function meanOrNull(values: (number | null)[]): number | null {
+  const present = values.filter((v): v is number => v !== null);
+  if (present.length === 0) return null;
+  return present.reduce((a, b) => a + b, 0) / present.length;
+}
+
 
 function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const R = 6371;
@@ -224,22 +260,6 @@ function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): nu
   return 2 * R * Math.asin(Math.sqrt(a));
 }
 
-/**
- * Digest of everything the score depends on. Cached rows whose hash still matches
- * are reused; any profile edit on either side changes `updatedAt` and invalidates.
- */
-function inputsHash(viewer: ScoringProfile, target: ScoringProfile, mode: Mode): string {
-  const material = JSON.stringify([
-    mode,
-    viewer.updatedAt.toISOString(),
-    target.updatedAt.toISOString(),
-    viewer.traits,
-    target.traits,
-    viewer.interestSlugs,
-    target.interestSlugs,
-  ]);
-  return createHash('sha256').update(material).digest('hex');
-}
 
 /** Selects everything `score()` needs for a set of users, in one round trip each. */
 export async function loadScoringProfiles(userIds: string[]): Promise<Map<string, ScoringProfile>> {
@@ -314,8 +334,13 @@ export async function loadScoringProfiles(userIds: string[]): Promise<Map<string
 }
 
 /**
- * Scores viewer against many targets, reusing cached rows whose inputs have not
- * changed. Returns a map keyed by target userId.
+ * Scores viewer against many targets. Returns a map keyed by target userId.
+ *
+ * There is deliberately no cache here. Scoring is a few dozen arithmetic
+ * operations over profiles that are already loaded, while caching it cost a
+ * findMany plus an upsert per pair — strictly more database work than just
+ * computing. The `Compatibility` table is left unused rather than made to slow
+ * the hot path down.
  */
 export async function scoreMany(
   viewerId: string,
@@ -329,69 +354,14 @@ export async function scoreMany(
   const viewer = profiles.get(viewerId);
   if (!viewer) return results;
 
-  const cached = await prisma.compatibility.findMany({
-    where: { viewerId, targetId: { in: targetIds }, mode },
-  });
-  const cacheByTarget = new Map(cached.map((c) => [c.targetId, c]));
-
-  const toWrite: { targetId: string; hash: string; score: number; facets: Facet[] }[] = [];
-
   for (const targetId of targetIds) {
     const target = profiles.get(targetId);
-    if (!target) continue;
-
-    const hash = inputsHash(viewer, target, mode);
-    const hit = cacheByTarget.get(targetId);
-
-    if (hit && hit.inputsHash === hash) {
-      results.set(targetId, {
-        score: hit.score,
-        mode,
-        facets: hit.facets as unknown as Facet[],
-        // Confidence is cheap to recompute and is not worth a column.
-        confidence: mode === 'COSMIC' ? Math.min(cosmicConfidence(viewer), cosmicConfidence(target)) : 0.75,
-      });
-      continue;
-    }
-
-    const result = score(viewer, target, mode);
-    results.set(targetId, result);
-
-    // Unscorable pairs are not cached: there is nothing to store, and the moment
-    // either profile gains an interest or an audit answer the result changes.
-    if (result.score !== null) toWrite.push({ targetId, hash, score: result.score, facets: result.facets });
-  }
-
-  // Writing the cache must never fail a read path, so it is fire-and-forget with
-  // a swallowed error — a miss just means recomputing next time.
-  if (toWrite.length > 0) {
-    await Promise.all(
-      toWrite.map((w) =>
-        prisma.compatibility
-          .upsert({
-            where: { viewerId_targetId_mode: { viewerId, targetId: w.targetId, mode } },
-            create: {
-              viewerId,
-              targetId: w.targetId,
-              mode,
-              score: w.score,
-              facets: w.facets as never,
-              inputsHash: w.hash,
-            },
-            update: {
-              score: w.score,
-              facets: w.facets as never,
-              inputsHash: w.hash,
-              computedAt: new Date(),
-            },
-          })
-          .catch(() => undefined),
-      ),
-    );
+    if (target) results.set(targetId, score(viewer, target, mode));
   }
 
   return results;
 }
+
 
 /** Full breakdown for one pair — what the Match Insight screen renders. */
 export async function scorePair(

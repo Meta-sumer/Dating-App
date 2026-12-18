@@ -18,6 +18,30 @@ const schema = z.object({
   ACCESS_TOKEN_TTL: z.string().default('15m'),
   REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().positive().default(30),
 
+  MAIL_PROVIDER: z.enum(['console', 'smtp']).default('console'),
+  /** Base for links inside emails, e.g. the password reset deep link. */
+  APP_URL: z.string().default('https://nehoapp.com'),
+
+  /**
+   * `none` disables calling entirely — the endpoints answer CALLS_UNAVAILABLE
+   * rather than issuing tokens nobody can use. Keeps a deployment without
+   * LiveKit credentials honest instead of failing at connect time.
+   */
+  CALL_PROVIDER: z.enum(['none', 'livekit']).default('none'),
+  LIVEKIT_URL: z.string().optional(),
+  LIVEKIT_API_KEY: z.string().optional(),
+  LIVEKIT_API_SECRET: z.string().optional(),
+  /** How long a callee has to pick up before the call is marked MISSED. */
+  CALL_RING_TIMEOUT_SEC: z.coerce.number().int().positive().max(120).default(45),
+
+  /**
+   * `console` logs instead of delivering, so a dev box never buzzes a real
+   * phone. Expo holds the APNs/FCM credentials, so no platform keys live here.
+   */
+  PUSH_PROVIDER: z.enum(['console', 'expo']).default('console'),
+  /** Only needed if the Expo project enforces push security. */
+  EXPO_ACCESS_TOKEN: z.string().optional(),
+
   SMS_PROVIDER: z.enum(['console', 'msg91']).default('console'),
   MSG91_AUTH_KEY: z.string().optional(),
   MSG91_TEMPLATE_ID: z.string().optional(),
@@ -43,6 +67,15 @@ if (!parsed.success) {
 }
 
 const raw = parsed.data;
+
+if (
+  raw.CALL_PROVIDER === 'livekit' &&
+  (!raw.LIVEKIT_URL || !raw.LIVEKIT_API_KEY || !raw.LIVEKIT_API_SECRET)
+) {
+  // eslint-disable-next-line no-console
+  console.error('CALL_PROVIDER=livekit requires LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET');
+  process.exit(1);
+}
 
 if (raw.SMS_PROVIDER === 'msg91' && (!raw.MSG91_AUTH_KEY || !raw.MSG91_TEMPLATE_ID)) {
   // eslint-disable-next-line no-console

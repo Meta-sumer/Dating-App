@@ -6,11 +6,16 @@
     "@expo-google-fonts/poppins": "^0.4.1",
     "@expo-google-fonts/unbounded": "^0.4.1",
     "@hookform/resolvers": "^5.5.7",
+    "@livekit/react-native": "^2.12.0",
+    "@livekit/react-native-expo-plugin": "^1.0.2",
+    "@livekit/react-native-webrtc": "^144.1.2",
     "@react-native-async-storage/async-storage": "2.2.0",
     "@tanstack/react-query": "^5.101.4",
     "axios": "^1.19.0",
     "date-fns": "^4.4.0",
     "expo": "~57.0.9",
+    "expo-audio": "~57.0.3",
+    "expo-clipboard": "~57.0.1",
     "expo-constants": "~57.0.8",
     "expo-device": "~57.0.1",
     "expo-font": "~57.0.1",
@@ -20,13 +25,17 @@
     "expo-linear-gradient": "~57.0.1",
     "expo-linking": "~57.0.4",
     "expo-location": "~57.0.7",
+    "expo-notifications": "~57.0.10",
     "expo-router": "~57.0.9",
     "expo-secure-store": "~57.0.1",
     "expo-splash-screen": "~57.0.5",
     "expo-status-bar": "~57.0.1",
     "expo-symbols": "~57.0.1",
     "expo-system-ui": "~57.0.2",
+    "expo-video": "~57.0.2",
+    "expo-video-thumbnails": "~57.0.1",
     "expo-web-browser": "~57.0.2",
+    "livekit-client": "^2.21.0",
     "lucide-react-native": "^1.27.0",
     "nativewind": "^4.2.6",
     "react": "19.2.3",
@@ -46,7 +55,8 @@
   },
   "devDependencies": {
     "@types/react": "~19.2.2",
-    "typescript": "~6.0.3"
+    "typescript": "~6.0.3",
+    "vitest": "^4.1.10"
   },
   "scripts": {
     "start": "expo start",
@@ -54,7 +64,10 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
-    "lint": "expo lint"
+    "lint": "expo lint",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
   },
   "private": true
 }

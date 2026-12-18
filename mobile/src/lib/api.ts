@@ -1,7 +1,11 @@
 import axios, { AxiosError, type AxiosRequestConfig, type InternalAxiosRequestConfig } from 'axios';
 import Constants from 'expo-constants';
 
+import { rehostMedia } from './media-url';
 import { StorageKeys, deleteItem, getItem, setItem } from './storage';
+
+/** Must match `PORT` in `server/.env`. */
+const DEV_API_PORT = 4010;
 
 /**
  * Resolving the base URL:
@@ -16,10 +20,28 @@ function resolveBaseUrl(): string {
   const hostUri = Constants.expoConfig?.hostUri ?? Constants.expoGoConfig?.debuggerHost;
   const host = hostUri?.split(':')[0];
 
-  return host ? `http://${host}:4000/api` : 'http://localhost:4000/api';
+  // Deriving the host from Metro rather than hardcoding a LAN IP matters: the
+  // laptop's address changes every time it rejoins the network, and a baked-in
+  // IP fails silently — the app just spins.
+  return host ? `http://${host}:${DEV_API_PORT}/api` : `http://localhost:${DEV_API_PORT}/api`;
 }
 
 export const API_BASE_URL = resolveBaseUrl();
+
+/** `http://host:port` — API_BASE_URL without the trailing `/api`. */
+const API_ORIGIN = API_BASE_URL.replace(/\/api$/, '');
+
+/**
+ * Bound form of `rehostMedia`, using the origin we are currently talking to.
+ * See media-url.ts for why the rewrite exists and why it only ever touches
+ * developer-machine hosts.
+ */
+export function resolveMediaUrl(url: string): string;
+export function resolveMediaUrl(url: null | undefined): undefined;
+export function resolveMediaUrl(url: string | null | undefined): string | undefined;
+export function resolveMediaUrl(url: string | null | undefined): string | undefined {
+  return rehostMedia(API_ORIGIN, url);
+}
 
 export const api = axios.create({
   baseURL: API_BASE_URL,

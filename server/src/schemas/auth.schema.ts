@@ -18,6 +18,26 @@ export const verifyOtpSchema = z.object({
     .regex(/^\d{6}$/, 'Code must be 6 digits'),
 });
 
+export const emailSchema = z.string().trim().toLowerCase().email().max(255);
+
+/**
+ * Eight characters, matching the console. Long enough to be worth hashing at
+ * cost 12; no composition rules, which push people toward `Password1!`.
+ */
+export const passwordSchema = z.string().min(8).max(200);
+
+export const emailCredentialsSchema = z.object({
+  email: emailSchema,
+  password: passwordSchema,
+});
+
+export const forgotPasswordSchema = z.object({ email: emailSchema });
+
+export const resetPasswordSchema = z.object({
+  token: z.string().min(20).max(200),
+  password: passwordSchema,
+});
+
 export const refreshSchema = z.object({
   refreshToken: z.string().min(20),
 });

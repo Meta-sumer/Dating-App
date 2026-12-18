@@ -19,6 +19,32 @@ import { sampled } from '@/theme/tokens';
  * The city name alone is not enough: `PUT /profiles/me/location` needs real
  * latitude/longitude, and only the device can supply those.
  */
+const LOCATION_TIMEOUT = 'LOCATION_TIMEOUT';
+
+/** How long to wait on the radio before admitting there is no fix. */
+const FIX_TIMEOUT_MS = 15_000;
+
+/**
+ * `getCurrentPositionAsync` never settles when the device cannot produce a fix —
+ * GPS switched off, indoors, an emulator with no location injected. Left alone
+ * it spins forever with no way out but leaving the screen, so it is raced
+ * against a deadline and the caller offers the manual city instead.
+ */
+async function currentPositionWithTimeout(): Promise<Location.LocationObject> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  try {
+    return await Promise.race([
+      Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(LOCATION_TIMEOUT)), FIX_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export default function LocationScreen() {
   const router = useRouter();
   const { data: profile } = useMyProfile();
@@ -45,9 +71,11 @@ export default function LocationScreen() {
         return;
       }
 
-      const position = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.Balanced,
-      });
+      // A cached fix costs nothing and usually answers immediately. Only wait on
+      // the radio when there is nothing cached.
+      const position =
+        (await Location.getLastKnownPositionAsync()) ?? (await currentPositionWithTimeout());
+
       setCoords({
         latitude: position.coords.latitude,
         longitude: position.coords.longitude,
@@ -61,7 +89,11 @@ export default function LocationScreen() {
         /* ignore */
       }
     } catch (err) {
-      setError(toApiError(err).message);
+      setError(
+        err instanceof Error && err.message === LOCATION_TIMEOUT
+          ? "Couldn't get a location fix. Check that location is switched on, or type your city below."
+          : toApiError(err).message,
+      );
     } finally {
       setLocating(false);
     }

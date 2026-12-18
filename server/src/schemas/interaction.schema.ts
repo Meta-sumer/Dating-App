@@ -6,6 +6,11 @@ export const discoveryQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(30).default(10),
 });
 
+/** A slot in "Your Daily 10", 0-based. */
+export const dailyPositionParamSchema = z.object({
+  position: z.coerce.number().int().min(0).max(50),
+});
+
 export const swipeSchema = z.object({
   targetUserId: z.string().uuid(),
   action: z.enum(['LIKE', 'PASS', 'SUPERLIKE']),

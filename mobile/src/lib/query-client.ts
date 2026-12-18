@@ -21,10 +21,13 @@ export const queryClient = new QueryClient({
 
 export const queryKeys = {
   me: ['profiles', 'me'] as const,
+  publicProfile: (userId: string) => ['profiles', userId] as const,
   deck: ['discovery', 'deck'] as const,
+  daily: ['discovery', 'daily'] as const,
   likes: ['discovery', 'likes'] as const,
   matches: ['matches'] as const,
   messages: (matchId: string) => ['matches', matchId, 'messages'] as const,
+  calls: (matchId: string) => ['matches', matchId, 'calls'] as const,
   interests: ['interests'] as const,
 
   prompts: ['prompts'] as const,

@@ -8,8 +8,10 @@ import type {
   CoupleLink,
   DiscoveryMode,
   Insight,
-  KarmaEvent,
+  KarmaState,
+  PartnerDetailsInput,
   Prompt,
+  UnlockKind,
   SubscriptionState,
 } from '@/types/api';
 
@@ -64,9 +66,42 @@ export function useKarma() {
   return useQuery({
     queryKey: queryKeys.karma,
     queryFn: async () => {
-      const res = await api.get<{ balance: number; events: KarmaEvent[] }>('/karma');
+      const res = await api.get<KarmaState>('/karma');
       return res.data;
     },
+  });
+}
+
+/** Spends Karma to unlock something. Idempotent server-side — a repeat costs nothing. */
+export function useUnlockWithKarma() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: { kind: UnlockKind; subjectId?: string }) => {
+      const res = await api.post<{ charged: boolean; cost: number; balance: number }>(
+        '/karma/unlock',
+        input,
+      );
+      return res.data;
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.karma });
+      // Whatever was just unlocked is now readable.
+      void qc.invalidateQueries({ queryKey: ['insights'] });
+      // Recent Interest is served pre-stripped, so the list has to be refetched
+      // to receive the identities the unlock just paid for.
+      void qc.invalidateQueries({ queryKey: queryKeys.likes });
+    },
+  });
+}
+
+export function useBuyKarmaPack() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (packId: string) => {
+      const res = await api.post<{ balance: number }>('/karma/packs', { packId });
+      return res.data;
+    },
+    onSuccess: () => void qc.invalidateQueries({ queryKey: queryKeys.karma }),
   });
 }
 
@@ -83,14 +118,15 @@ export function useSubscription() {
 }
 
 /**
- * Grants a tier. No payment is taken — the server records the entitlement and a
- * store receipt would be validated there once billing exists.
+ * Grants NÉHO Beyond for the chosen billing period. No payment is taken — the
+ * server records the entitlement and a store receipt would be validated there
+ * once billing exists.
  */
 export function useSubscribe() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (tier: 'PLUS' | 'PREMIUM') => {
-      const res = await api.post<SubscriptionState>('/subscription', { tier });
+    mutationFn: async (planId: string) => {
+      const res = await api.post<SubscriptionState>('/subscription', { planId });
       return res.data;
     },
     onSuccess: () => {
@@ -98,6 +134,21 @@ export function useSubscribe() {
       // Entitlements gate the deck's lens and filters.
       void qc.invalidateQueries({ queryKey: queryKeys.deck });
     },
+  });
+}
+
+/**
+ * "Restore Purchase". With no store to restore from, this re-reads what the
+ * account already holds — which is what the user actually wants to know.
+ */
+export function useRestorePurchase() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async () => {
+      const res = await api.post<SubscriptionState>('/subscription/restore');
+      return res.data;
+    },
+    onSuccess: (state) => qc.setQueryData(queryKeys.subscription, state),
   });
 }
 
@@ -122,6 +173,21 @@ export function useCoupleLink() {
     queryFn: async () => {
       const res = await api.get<{ link: CoupleLink | null }>('/couple');
       return res.data.link;
+    },
+  });
+}
+
+export function useSetPartnerDetails() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: PartnerDetailsInput) => {
+      const res = await api.put<{ link: CoupleLink | null }>('/couple/partner', input);
+      return res.data.link;
+    },
+    onSuccess: (link) => {
+      qc.setQueryData(queryKeys.couple, link);
+      // The partner's chart feeds compatibility, so anything scored is stale.
+      void qc.invalidateQueries({ queryKey: ['insights'] });
     },
   });
 }

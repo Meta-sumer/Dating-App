@@ -1,5 +1,7 @@
+import { router } from 'expo-router';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 
+import { getPushToken, unregisterDevice } from '@/features/notifications/push';
 import { api, clearTokens, saveTokens, setUnauthenticatedHandler, toApiError } from '@/lib/api';
 import { StorageKeys, getItem } from '@/lib/storage';
 import type { AuthResponse, MyProfile } from '@/types/api';
@@ -13,6 +15,10 @@ interface AuthState {
   needsOnboarding: boolean;
   requestOtp: (phone: string) => Promise<{ devCode?: string }>;
   verifyOtp: (phone: string, code: string) => Promise<AuthResponse>;
+  registerWithEmail: (email: string, password: string) => Promise<AuthResponse>;
+  loginWithEmail: (email: string, password: string) => Promise<AuthResponse>;
+  requestPasswordReset: (email: string) => Promise<{ devLink?: string }>;
+  resetPassword: (token: string, password: string) => Promise<void>;
   refreshProfile: () => Promise<MyProfile | null>;
   signOut: () => Promise<void>;
 }
@@ -24,6 +30,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [profile, setProfile] = useState<MyProfile | null>(null);
 
   const signOut = useCallback(async () => {
+    // Before the token is revoked, while the call is still authorised. The
+    // device must stop receiving this account's notifications — otherwise the
+    // next person to sign in on this handset inherits them.
+    const pushToken = await getPushToken().catch(() => null);
+    if (pushToken) await unregisterDevice(pushToken).catch(() => undefined);
+
     const refreshToken = await getItem(StorageKeys.refreshToken);
     if (refreshToken) {
       // Best effort — a failed revoke must not trap the user in a signed-in state.
@@ -32,6 +44,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await clearTokens();
     setProfile(null);
     setStatus('signedOut');
+
+    // `index.tsx` is the only thing that reads auth status, and it only runs
+    // when the app lands on `/`. Clearing the tokens alone left the user sitting
+    // on Settings still looking signed in, so send them back through the gate
+    // and let it decide. `replace`, not `push` — the signed-in stack must not
+    // stay on the back stack once the session is gone.
+    router.replace('/');
   }, []);
 
   const refreshProfile = useCallback(async () => {
@@ -100,6 +119,43 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return res.data;
   }, []);
 
+  /** Register and log in land the same session as `verifyOtp`. */
+  const adoptSession = useCallback(async (res: AuthResponse) => {
+    await saveTokens(res);
+    setProfile(res.profile);
+    setStatus('signedIn');
+    return res;
+  }, []);
+
+  const registerWithEmail = useCallback(
+    async (email: string, password: string) => {
+      const res = await api.post<AuthResponse>('/auth/email/register', { email, password });
+      return adoptSession(res.data);
+    },
+    [adoptSession],
+  );
+
+  const loginWithEmail = useCallback(
+    async (email: string, password: string) => {
+      const res = await api.post<AuthResponse>('/auth/email/login', { email, password });
+      return adoptSession(res.data);
+    },
+    [adoptSession],
+  );
+
+  /**
+   * Resolves the same way whether or not the address is registered — the server
+   * answers identically on purpose, so the UI must not imply otherwise.
+   */
+  const requestPasswordReset = useCallback(async (email: string) => {
+    const res = await api.post<{ devLink?: string }>('/auth/password/forgot', { email });
+    return { devLink: res.data.devLink };
+  }, []);
+
+  const resetPassword = useCallback(async (token: string, password: string) => {
+    await api.post('/auth/password/reset', { token, password });
+  }, []);
+
   const value = useMemo<AuthState>(
     () => ({
       status,
@@ -107,10 +163,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       needsOnboarding: status === 'signedIn' && !profile?.isComplete,
       requestOtp,
       verifyOtp,
+      registerWithEmail,
+      loginWithEmail,
+      requestPasswordReset,
+      resetPassword,
       refreshProfile,
       signOut,
     }),
-    [status, profile, requestOtp, verifyOtp, refreshProfile, signOut],
+    [
+      status,
+      profile,
+      requestOtp,
+      verifyOtp,
+      registerWithEmail,
+      loginWithEmail,
+      requestPasswordReset,
+      resetPassword,
+      refreshProfile,
+      signOut,
+    ],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
